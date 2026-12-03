@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from agent.nodes.util.prompt_context import evidence, recent_history
 from agent.prompts.gather_review import (
     GATHER_REVIEW_CRITERIA,
     GATHER_REVIEW_INSTRUCTIONS,
@@ -22,6 +22,7 @@ from agent.state import (
     RouteDecision,
     RouteKind,
 )
+from agent.turn_context import turn_context_hint
 
 _ROUTE_OPTIONS = frozenset(ORCHESTRATOR_CRITERIA)
 _REVIEW_OPTIONS = frozenset(GATHER_REVIEW_CRITERIA)
@@ -36,12 +37,13 @@ def decide_route(
 ) -> RouteDecision:
     state: dict[str, Any] = {"query": query}
     if messages:
-        state["messages"] = messages
+        state["messages"] = recent_history(messages)
 
     jev = classify_choice(
         state=state,
         question_id="route",
-        instructions=ORCHESTRATOR_INSTRUCTIONS.format(tool_catalog=tool_catalog),
+        instructions=ORCHESTRATOR_INSTRUCTIONS.format(tool_catalog=tool_catalog)
+        + turn_context_hint(),
         criteria=ORCHESTRATOR_CRITERIA,
     )
     if jev is not None and jev.confidence >= threshold and jev.choice in _ROUTE_OPTIONS:
@@ -64,12 +66,13 @@ def decide_review(
 ) -> ReviewDecision:
     state = {
         "query": query,
-        "tool_results": json.dumps(tool_results, ensure_ascii=False, default=str),
+        "tool_results": evidence(tool_results),
     }
     jev = classify_choice(
         state=state,
         question_id="review",
-        instructions=GATHER_REVIEW_INSTRUCTIONS.format(tool_catalog=tool_catalog),
+        instructions=GATHER_REVIEW_INSTRUCTIONS.format(tool_catalog=tool_catalog)
+        + turn_context_hint(),
         criteria=GATHER_REVIEW_CRITERIA,
     )
     if (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -9,9 +10,12 @@ from openai import APIError
 
 from agent.errors import ModelProviderError
 from agent.models import get_chat_model, resolve_generate_max_tokens
+from agent.nodes.util.prompt_context import evidence, recent_history
+from agent.nodes.util.run_budget import call_timeout, charge_model
 from agent.prompts.generate import GENERATE_SYSTEM, GENERATE_USER
 from agent.state import AgentState
 from agent.tools.registry import known_tool_names
+from agent.turn_context import turn_context_hint
 
 
 def _chunk_text(chunk: Any) -> str:
@@ -41,10 +45,10 @@ def build_generate_messages(
     documents = state.get("documents") or []
     user = GENERATE_USER.format(
         query=query,
-        tool_results=json.dumps(tool_results, ensure_ascii=False, default=str),
+        tool_results=evidence(tool_results),
         documents=json.dumps(documents, ensure_ascii=False, default=str),
     )
-    system = GENERATE_SYSTEM.format(max_tokens=max_tokens)
+    system = GENERATE_SYSTEM.format(max_tokens=max_tokens) + turn_context_hint()
     if "tavily_search" not in known_tool_names():
         system += (
             "\nTìm kiếm web hiện không khả dụng. Nếu câu hỏi cần dữ liệu web "
@@ -56,26 +60,26 @@ def build_generate_messages(
             "content": system,
         },
     ]
-    for msg in state.get("messages") or []:
-        if isinstance(msg, dict) and "role" in msg and "content" in msg:
-            messages.append(
-                {"role": str(msg["role"]), "content": str(msg["content"])}
-            )
+    messages.extend(recent_history(state.get("messages"), 6000))
     messages.append({"role": "user", "content": user})
     return messages
 
 
 async def generate_node(state: AgentState) -> dict[str, Any]:
     """Async để astream_events/SSE yield từng token, không block event loop."""
+    if state.get("answer"):
+        return {"answer": state["answer"]}
+    charge_model(final=True)
     max_tokens = resolve_generate_max_tokens()
     llm = get_chat_model(max_tokens=max_tokens)
     messages = build_generate_messages(state, max_tokens=max_tokens)
     parts: list[str] = []
     try:
-        async for chunk in llm.astream(messages):
-            text = _chunk_text(chunk)
-            if text:
-                parts.append(text)
-    except APIError as exc:
+        async with asyncio.timeout(call_timeout("model")):
+            async for chunk in llm.astream(messages):
+                text = _chunk_text(chunk)
+                if text:
+                    parts.append(text)
+    except (APIError, TimeoutError) as exc:
         raise ModelProviderError() from exc
     return {"answer": "".join(parts).strip()}

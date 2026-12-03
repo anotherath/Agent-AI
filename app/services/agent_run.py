@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -10,12 +11,15 @@ from contextlib import AsyncExitStack, aclosing
 from typing import Any
 
 from agent.errors import AgentError, EmptyAnswerError, ModelProviderError
-from agent.graph import get_compiled_graph
 from agent.llm_providers import MissingModelCredentialError
+from agent.turn_context import TurnContext, turn_context_scope
+from app.services.langfuse_tracing import chat_turn_trace, flush_langfuse
+
+from agent.graph import get_compiled_graph
 from agent.models import llm_model_scope
+from agent.nodes.util.run_budget import budget_scope
 from agent.nodes.util.tool_invocation import tool_result_payload
 from agent.state import AgentState, initial_state
-from app.services.langfuse_tracing import chat_turn_trace, flush_langfuse
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +106,7 @@ async def iter_agent_events(
     run_id: str | None = None,
     session_id: str | None = None,
     model: str | None = None,
+    turn_context: TurnContext | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Yield step_* + token message_delta (generate) + message_completed."""
     rid = run_id or str(uuid.uuid4())
@@ -119,6 +124,8 @@ async def iter_agent_events(
         )
         async with AsyncExitStack() as stack:
             stack.enter_context(llm_model_scope(catalog_model))
+            stack.enter_context(turn_context_scope(turn_context))
+            stack.enter_context(budget_scope())
             lg_ctx = stack.enter_context(
                 chat_turn_trace(
                     query=query, user_id=user_id, session_id=session_id, run_id=rid
@@ -133,6 +140,16 @@ async def iter_agent_events(
                 meta = event.get("metadata") or {}
                 lg_node = meta.get("langgraph_node")
                 data = event.get("data") or {}
+
+                if kind == "on_chat_model_end":
+                    usage = getattr(data.get("output"), "usage_metadata", None) or {}
+                    logger.info(
+                        "Agent model run %s node=%s input_tokens=%s output_tokens=%s",
+                        rid,
+                        lg_node,
+                        usage.get("input_tokens"),
+                        usage.get("output_tokens"),
+                    )
 
                 if kind == "on_chain_start" and name in NODE_KIND:
                     step_id = str(uuid.uuid4())
@@ -311,7 +328,7 @@ async def iter_agent_events(
         }
     finally:
         try:
-            flush_langfuse()
+            await asyncio.to_thread(flush_langfuse)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Langfuse flush failed for run %s (%s)", rid, type(exc).__name__

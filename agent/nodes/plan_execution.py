@@ -6,6 +6,7 @@ from typing import Any
 
 from agent.config import get_planner_max_retries
 from agent.nodes.util.arg_resolution import FailedStepError, StepReferenceError
+from agent.nodes.util.run_budget import BudgetExhausted, plan_limit
 from agent.nodes.util.step_rematch import (
     precheck_step_args,
     rematch_step_args,
@@ -148,16 +149,21 @@ def plan_execution_node(state: AgentState) -> dict[str, Any]:
     base_step = len(tool_results)
     max_retries = get_planner_max_retries()
 
-    for offset, step in enumerate(plan):
+    for offset, step in enumerate(plan[: plan_limit()]):
         step_idx = base_step + offset
-        entry = _run_step_with_rematch(
-            query=query,
-            step=step,
-            step_idx=step_idx,
-            tool_results=tool_results,
-            messages=messages,
-            max_retries=max_retries,
-        )
+        try:
+            entry = _run_step_with_rematch(
+                query=query,
+                step=step,
+                step_idx=step_idx,
+                tool_results=tool_results,
+                messages=messages,
+                max_retries=max_retries,
+            )
+        except BudgetExhausted:
+            if tool_results:
+                break
+            raise
         tool_results.append(entry)
 
     return {

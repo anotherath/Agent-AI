@@ -51,6 +51,7 @@ class Message(Base):
         JSONB,
         nullable=True,
     )
+    context_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

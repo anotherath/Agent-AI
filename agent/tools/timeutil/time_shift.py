@@ -21,6 +21,7 @@ from agent.tools.timeutil.descriptions import (
     TIME_SHIFT_MINUTES,
     TIME_SHIFT_TIMEZONE,
 )
+from agent.turn_context import active_turn_context
 
 
 class ShiftInput(BaseModel):
@@ -28,7 +29,7 @@ class ShiftInput(BaseModel):
     days: int = Field(default=0, description=TIME_SHIFT_DAYS)
     hours: int = Field(default=0, description=TIME_SHIFT_HOURS)
     minutes: int = Field(default=0, description=TIME_SHIFT_MINUTES)
-    timezone: str = Field(default="UTC", description=TIME_SHIFT_TIMEZONE)
+    timezone: str | None = Field(default=None, description=TIME_SHIFT_TIMEZONE)
 
 
 def time_shift(
@@ -36,12 +37,15 @@ def time_shift(
     days: int = 0,
     hours: int = 0,
     minutes: int = 0,
-    timezone: str = "UTC",
+    timezone: str | None = None,
 ) -> str:
     """Shift thời gian theo days/hours/minutes."""
     try:
+        turn = active_turn_context.get()
+        timezone = timezone or (turn.timezone if turn else None) or "UTC"
         if datetime_str.strip().lower() == "now":
-            base = datetime.now(tz=get_tz(timezone))
+            tz = get_tz(timezone)
+            base = turn.now_at.astimezone(tz) if turn else datetime.now(tz=tz)
         else:
             base = parse_datetime(datetime_str, default_tz=timezone)
 

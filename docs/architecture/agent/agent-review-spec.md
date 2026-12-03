@@ -1,6 +1,6 @@
 # Spec rà soát và ổn định agent
 
-Agent đã có cấu trúc phù hợp cho chat có công cụ. Ba nhánh định tuyến, catalog model và cơ chế thực thi kế hoạch là nền tảng có thể giữ lại. P0 về đầu vào calculator và bốn mục P1 về độ ổn định lượt chat đã được xử lý. P2 tập trung vào ngân sách theo lượt, context, kiểu dữ liệu nghiệm toán và vận hành nhiều worker.
+Agent đã có cấu trúc phù hợp cho chat có công cụ. Ba nhánh định tuyến, catalog model và cơ chế thực thi kế hoạch là nền tảng có thể giữ lại. P0 về đầu vào calculator và bốn mục P1 về độ ổn định lượt chat đã được xử lý. P2 đã bổ sung ngân sách theo lượt, giới hạn prompt, kiểu dữ liệu nghiệm toán và vận hành nhiều worker.
 
 Phạm vi gồm `agent/`, cấu hình model và phần FastAPI gọi agent, stream kết quả, lưu lượt chat. **P0** chặn triển khai với đầu vào không tin cậy. **P1** ảnh hưởng trực tiếp đến độ ổn định và cần có trong đợt sửa đầu. **P2** là chất lượng, hiệu năng và khả năng mở rộng.
 
@@ -31,12 +31,12 @@ Phạm vi gồm `agent/`, cấu hình model và phần FastAPI gọi agent, stre
 
 ## P2 · Tối ưu chất lượng và vận hành
 
-| Hạng mục | Thay đổi và cách đo |
+| Hạng mục | Kết quả triển khai |
 | --- | --- |
-| **Ngân sách theo lượt** | Giới hạn độ dài plan, tổng số lần gọi LLM/tool, thời gian mỗi tích hợp và deadline cả lượt. Hiện giới hạn review, retry và token đầu ra áp dụng từng phần, còn planner thực thi cả danh sách bước nhận được. Đo số lần gọi, thời gian tới token đầu tiên và tổng thời gian theo ba nhánh. Thêm ca plan dài hoặc provider chậm để xác nhận ngân sách thực sự dừng lượt. [Planner](../../../agent/nodes/planner.py#L20) · [Thực thi plan](../../../agent/nodes/plan_execution.py#L140) · [Khởi tạo LLM](../../../agent/models.py#L114) |
-| **Bớt context và round trip** | Đặt ngân sách prompt theo node. Giữ các lượt gần nhất và bằng chứng liên quan, bảo toàn kết quả mà bước sau tham chiếu. Hiện generate có thể nhận toàn bộ history và tool results, trong khi nhánh chọn tool đã cắt history. Args rỗng hợp lệ như `time_now` đã dùng giá trị mặc định của schema trực tiếp. So sánh token và số call trên hội thoại dài và ca một tool. [Lịch sử](../../../app/services/chat_runs.py#L198) · [Generate](../../../agent/nodes/generate.py#L30) · [Điền args](../../../agent/nodes/util/tool_invocation.py#L73) |
-| **Đúng contract dữ liệu** | `calc_solve("x^2 + 1 = 0")` hiện trả lỗi khi ép nghiệm phức sang `float`. Chốt phạm vi nghiệm thực hay phức rồi trả kiểu phù hợp. Thêm ca kiểm thử cho nghiệm phức. [Calculator](../../../agent/tools/calc/calc_solve.py#L34) |
-| **Vận hành nhiều worker** | Run, lịch sử sự kiện và queue SSE hiện nằm trong từng process. Nếu triển khai nhiều worker, worker khác có thể coi một run đang chạy là stale. Chuyển quyền sở hữu run sang trạng thái dùng chung, cập nhật trạng thái có điều kiện theo run ID và giới hạn bộ đệm SSE. Nghiệm thu bằng hai worker, hai lượt cùng session và reconnect sang worker khác. [Trạng thái run](../../../app/services/chat_runs.py#L30) · [Phục hồi run](../../../app/services/chat_runs.py#L95) · [Replay SSE](../../../app/services/chat_runs.py#L397) |
+| **Ngân sách theo lượt** | Mặc định 90 giây/lượt, 6 lần gọi model, 6 lần gọi tool, tối đa 6 bước mỗi plan, timeout model 30 giây và timeout tool 12 giây. Chừa một lần gọi model để tổng hợp. Log số lần gọi, token theo node khi provider có gửi usage, thời gian tới token trả lời đầu tiên và tổng thời gian. [Ngân sách](../../../agent/nodes/util/run_budget.py) · [Cấu hình](../../../.env.example) |
+| **Prompt và round trip** | LLM fallback có thể chọn tool cùng lúc với định tuyến. Nếu tool và args qua kiểm tra schema, agent gọi tool rồi tổng hợp. Các node chính giới hạn lịch sử và bằng chứng chép vào prompt. Kết quả đầy đủ vẫn dùng được qua tham chiếu bước. [Chọn tool](../../../agent/nodes/tool_select.py) · [Giới hạn prompt](../../../agent/nodes/util/prompt_context.py) |
+| **Kiểu dữ liệu nghiệm toán** | `solutions` luôn là danh sách biểu thức dạng chuỗi. `solutions_numeric` trả số cho nghiệm thực hữu hạn và chuỗi cho nghiệm phức hoặc biểu thức không biểu diễn được bằng số thực hữu hạn. [Calculator](../../../agent/tools/calc/calc_solve.py) |
+| **Nhiều worker** | PostgreSQL giữ một lượt đang chạy mỗi session với thời hạn quyền sở hữu 30 giây, gia hạn mỗi 5 giây. Mỗi sự kiện SSE có ID tăng dần trong lượt. Kết nối lại bằng `Last-Event-ID` trong 10 phút sau khi lượt kết thúc. Lượt mất quyền sở hữu kết thúc với `run_interrupted`. Tin nhắn trợ lý và các sự kiện kết thúc được ghi trong cùng giao dịch. [Lưu lượt và sự kiện](../../../app/services/chat_run_store.py) · [SSE](../../../app/api/sse.py) |
 
 ## RAG và guardrails
 
@@ -46,4 +46,7 @@ Hiện graph chưa nối retrieve, rerank hay guardrails. Tool chuyển tài li�
 
 - Sau P1, suite đạt **122 pass** trên PostgreSQL 17.12 tạm với Tavily để trống và các LLM được giả lập ở những ca cần gọi model. Hai test Tavily thật được lọc bằng `-m 'not integration'`.
 - Các ca hồi quy gồm chat trực tiếp khi thiếu Tavily, cấu hình riêng từng nhóm key Vibi, regenerate khi key cũ bị thiếu, planner trả `None`, bỏ qua bước phụ thuộc bị lỗi, SSE rỗng và lỗi sau khi đã stream một phần.
-- Endpoint Vibi trong catalog trả HTTP 410 trong lần chạy ban đầu. Vibi công bố `https://api.vibi.top/v1` và yêu cầu key cho endpoint tương ứng. Khả năng gọi model thật, structured output và streaming vẫn cần xác nhận với credential đúng môi trường. [Hướng dẫn kết nối Vibi](https://api.vibi.top/)
+- Endpoint Vibi trong catalog trả HTTP 410 trong lần chạy ban đầu. Vibi công bố `https://api.vibi.top/v1` và yêu cầu key cho endpoint tương ứng. Mẫu P2 bên dưới dùng URL này qua cấu hình tạm. [Hướng dẫn kết nối Vibi](https://api.vibi.top/)
+
+- Trên nhánh dev với P2 và chat context, suite đạt **140 pass** trên PostgreSQL tạm. Hai test Tavily integration được lọc riêng. Đã nâng từ cả hai revision P2 và chat context lên head chung, kiểm tra hai kết nối ghi đồng thời, replay SSE qua hai tiến trình, hết hạn quyền sở hữu và timeout khi stream.
+- Một cặp lượt thử Vibi/Tavily với hội thoại mẫu giảm từ 3 xuống 2 lần gọi model, giữ 1 lần gọi tool. Input token giảm từ 19.492 xuống 11.420 (41,4%). Thời gian tới token đầu tiên tăng từ 38,84 lên 47,21 giây và tổng thời gian tăng từ 45,68 lên 50,98 giây. Cần nhiều mẫu để kết luận về độ trễ.

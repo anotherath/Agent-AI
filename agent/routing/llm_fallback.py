@@ -6,6 +6,7 @@ from typing import Any
 
 from agent.errors import ModelOutputError
 from agent.models import get_chat_model
+from agent.nodes.util.prompt_context import evidence, recent_history
 from agent.nodes.util.structured_output import invoke_structured
 from agent.prompts.gather_review import (
     GATHER_REVIEW_LLM_SYSTEM,
@@ -14,6 +15,7 @@ from agent.prompts.gather_review import (
 from agent.prompts.orchestrator import ORCHESTRATOR_LLM_SYSTEM
 from agent.state import ReviewDecision, RouteDecision
 from agent.tools.registry import sanitize_review_decision
+from agent.turn_context import turn_context_hint
 
 
 def _coerce_route(result: Any) -> RouteDecision:
@@ -22,7 +24,6 @@ def _coerce_route(result: Any) -> RouteDecision:
     elif result is None:
         raise ValueError("structured_output_none")
     else:
-        # Pydantic bỏ các field ngoài schema, ví dụ tool_name.
         decision = RouteDecision.model_validate(result)
     decision.decided_by = "llm"
     decision.confidence = None
@@ -48,10 +49,12 @@ def llm_route(
     messages: list | None = None,
 ) -> RouteDecision:
     llm = get_chat_model().with_structured_output(RouteDecision)
-    system = ORCHESTRATOR_LLM_SYSTEM.format(tool_catalog=tool_catalog)
+    system = (
+        ORCHESTRATOR_LLM_SYSTEM.format(tool_catalog=tool_catalog) + turn_context_hint()
+    )
     human = f"Query: {query}"
     if messages:
-        human += f"\nMessages: {messages!r}"
+        human += f"\nMessages: {recent_history(messages)!r}"
     chat = [
         {"role": "system", "content": system},
         {"role": "user", "content": human},
@@ -83,10 +86,12 @@ def llm_review(
     tool_catalog: str,
 ) -> ReviewDecision:
     llm = get_chat_model().with_structured_output(ReviewDecision)
-    system = GATHER_REVIEW_LLM_SYSTEM.format(tool_catalog=tool_catalog)
+    system = (
+        GATHER_REVIEW_LLM_SYSTEM.format(tool_catalog=tool_catalog) + turn_context_hint()
+    )
     user = GATHER_REVIEW_LLM_USER.format(
         query=query,
-        tool_results=tool_results,
+        tool_results=evidence(tool_results),
     )
     chat = [
         {"role": "system", "content": system},

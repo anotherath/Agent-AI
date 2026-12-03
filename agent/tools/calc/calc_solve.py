@@ -42,7 +42,9 @@ def _solve(equation: str, variable: str) -> str:
                 "variable": str(var),
                 "solutions": [str(s) for s in solutions],
                 "solutions_numeric": [
-                    float(s.evalf()) if s.is_number else str(s.evalf())
+                    float(s.evalf())
+                    if s.is_real is True and s.is_finite is True
+                    else str(s.evalf())
                     for s in solutions
                 ],
             }

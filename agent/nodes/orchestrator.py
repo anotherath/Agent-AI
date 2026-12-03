@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.nodes.util.context_routing import context_route
 from agent.routing import decide_route
 from agent.state import (
     DEFAULT_JEV_CONFIDENCE_THRESHOLD,
@@ -14,6 +15,9 @@ from agent.tools.registry import tool_catalog_text
 
 def orchestrator_node(state: AgentState) -> dict[str, Any]:
     query = state.get("query") or ""
+    contextual = context_route(query)
+    if contextual is not None:
+        return {**contextual, "review": None, "after_tool_next": "generate"}
     threshold = float(
         state.get("jev_confidence_threshold", DEFAULT_JEV_CONFIDENCE_THRESHOLD)
     )

@@ -8,19 +8,19 @@ from collections.abc import Generator
 from unittest.mock import patch
 
 import pytest
+from app.core.config import get_settings
+from app.db.session import get_engine
+from app.services.errors import ConflictError, ForbiddenError, ServiceError
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import get_settings
 from app.db.models import ChatSession, Message, Project, User
-from app.db.session import get_engine
 from app.main import app
 from app.services import chat_sessions as chat_svc
 from app.services import messages as messages_svc
 from app.services import projects as projects_svc
-from app.services.errors import ConflictError, ForbiddenError, ServiceError
 
 load_dotenv()
 
@@ -37,9 +37,7 @@ def db() -> Generator[Session, None, None]:
 
     db_session._engine = None
     db_session._SessionLocal = None
-    SessionLocal = sessionmaker(
-        bind=get_engine(), autoflush=False, autocommit=False
-    )
+    SessionLocal = sessionmaker(bind=get_engine(), autoflush=False, autocommit=False)
     session = SessionLocal()
     try:
         yield session
@@ -117,18 +115,14 @@ def test_search_sessions_title_and_message(db: Session, user: User) -> None:
     )
     db.commit()
 
-    hits, has_more = chat_svc.search_sessions(
-        db, user.id, q="vàng", scope="title"
-    )
+    hits, has_more = chat_svc.search_sessions(db, user.id, q="vàng", scope="title")
     assert has_more is False
     assert len(hits) == 1
     assert hits[0].session.id == main.id
     assert hits[0].match_in == "title"
     assert hits[0].message_id is None
 
-    hits2, _ = chat_svc.search_sessions(
-        db, user.id, q="Sài Gòn", scope="messages"
-    )
+    hits2, _ = chat_svc.search_sessions(db, user.id, q="Sài Gòn", scope="messages")
     assert len(hits2) == 1
     assert hits2[0].session.id == other.id
     assert hits2[0].match_in == "message"
@@ -157,9 +151,7 @@ def test_fork_and_context_assembly(db: Session, user: User) -> None:
     messages_svc.add_message(db, main, role="user", content="later")
     db.commit()
 
-    sub = chat_svc.fork_subsession(
-        db, user.id, main.id, forked_from_message_id=m2.id
-    )
+    sub = chat_svc.fork_subsession(db, user.id, main.id, forked_from_message_id=m2.id)
     messages_svc.add_message(db, sub, role="user", content="branch q")
     db.commit()
 
@@ -169,9 +161,7 @@ def test_fork_and_context_assembly(db: Session, user: User) -> None:
     assert "later" not in texts
 
     with pytest.raises(ForbiddenError):
-        chat_svc.fork_subsession(
-            db, user.id, sub.id, forked_from_message_id=m1.id
-        )
+        chat_svc.fork_subsession(db, user.id, sub.id, forked_from_message_id=m1.id)
 
 
 def test_edit_latest_stays_on_main(db: Session, user: User) -> None:
@@ -341,22 +331,16 @@ def test_list_sessions_pagination(db: Session, user: User) -> None:
         chat_svc.create_main_session(db, user.id, title=f"s{i}")
     db.commit()
 
-    page1, more1 = chat_svc.list_main_sessions_page(
-        db, user.id, limit=2, offset=0
-    )
+    page1, more1 = chat_svc.list_main_sessions_page(db, user.id, limit=2, offset=0)
     assert more1 is True
     assert len(page1) == 2
 
-    page2, more2 = chat_svc.list_main_sessions_page(
-        db, user.id, limit=2, offset=2
-    )
+    page2, more2 = chat_svc.list_main_sessions_page(db, user.id, limit=2, offset=2)
     assert more2 is True
     assert len(page2) == 2
     assert {s.id for s in page1}.isdisjoint({s.id for s in page2})
 
-    page3, more3 = chat_svc.list_main_sessions_page(
-        db, user.id, limit=2, offset=4
-    )
+    page3, more3 = chat_svc.list_main_sessions_page(db, user.id, limit=2, offset=4)
     assert more3 is False
     assert len(page3) == 1
 
@@ -399,9 +383,7 @@ def test_pin_subsession_shares_limit(db: Session, user: User) -> None:
     main = chat_svc.create_main_session(db, user.id, title="m")
     m1 = messages_svc.add_message(db, main, role="user", content="hi")
     db.commit()
-    sub = chat_svc.fork_subsession(
-        db, user.id, main.id, forked_from_message_id=m1.id
-    )
+    sub = chat_svc.fork_subsession(db, user.id, main.id, forked_from_message_id=m1.id)
     db.commit()
 
     chat_svc.pin_session(db, user.id, main.id)
@@ -445,9 +427,7 @@ def test_last_message_at_tracks_main_and_sub(db: Session, user: User) -> None:
     main_ts = main.last_message_at
     assert main_ts is not None
 
-    sub = chat_svc.fork_subsession(
-        db, user.id, main.id, forked_from_message_id=m1.id
-    )
+    sub = chat_svc.fork_subsession(db, user.id, main.id, forked_from_message_id=m1.id)
     db.commit()
     db.refresh(main)
     # Fork alone không đổi last_message_at của main.
@@ -504,8 +484,9 @@ def test_mark_read_and_has_unread(db: Session, user: User) -> None:
 
 def test_concurrent_run_returns_409(db: Session, user: User, monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
-    from app.services import chat_runs as chat_runs_svc
-    from app.services.chat_runs import ChatRun
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.models import ChatRunRecord
 
     main = chat_svc.create_main_session(db, user.id, title="busy")
     run_id = uuid.uuid4()
@@ -513,13 +494,19 @@ def test_concurrent_run_returns_409(db: Session, user: User, monkeypatch) -> Non
     main.active_run_id = run_id
     db.commit()
 
-    # Giữ run trong memory để heal không coi là stale.
-    chat_runs_svc._runs[str(run_id)] = ChatRun(
-        run_id=run_id,
-        session_id=main.id,
-        user_id=user.id,
-        user_message_id=uuid.uuid4(),
+    message = messages_svc.add_message(db, main, role="user", content="first")
+    db.add(
+        ChatRunRecord(
+            id=run_id,
+            session_id=main.id,
+            user_id=user.id,
+            user_message_id=message.id,
+            owner=uuid.uuid4(),
+            status="running",
+            lease_until=datetime.now(UTC) + timedelta(seconds=30),
+        )
     )
+    db.commit()
 
     from app.api.deps import get_current_user
     from app.db.session import get_db
@@ -541,7 +528,6 @@ def test_concurrent_run_returns_409(db: Session, user: User, monkeypatch) -> Non
         assert resp.status_code == 409
     finally:
         app.dependency_overrides.clear()
-        chat_runs_svc._runs.clear()
 
 
 @pytest.fixture
@@ -662,3 +648,358 @@ def test_regenerate_missing_inherited_model_key_does_not_mark_read(
     start.assert_not_called()
     db.refresh(main)
     assert main.last_read_at == before_read_at
+
+
+def test_context_ack_replay_and_regenerate_privacy(chat_client, monkeypatch):
+    import json
+
+    from app.schemas.chat_context import NormalizedLocation
+
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setattr(
+        "app.services.chat_context.browser_city",
+        lambda point: NormalizedLocation(
+            source="browser", city="Đà Nẵng" if point.latitude < 18 else "Hà Nội"
+        ),
+    )
+    observed = []
+
+    async def fake_events(**kwargs):
+        observed.append(kwargs["turn_context"])
+        yield {"event": "message_completed", "data": {"content": "hello"}}
+
+    def started(response):
+        assert response.status_code == 200, response.text
+        for item in response.text.strip().split("\n\n"):
+            fields = dict(line.split(": ", 1) for line in item.splitlines())
+            if fields.get("event") == "run_started":
+                return json.loads(fields["data"])
+        pytest.fail("SSE thiếu run_started")
+
+    root = "/api/v1/chat"
+    original = {
+        "update_id": "original",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "location": {
+            "source": "browser",
+            "latitude": 16.05,
+            "longitude": 108.2,
+            "accuracy_m": 20,
+        },
+    }
+
+    def payload(update=None, **fields):
+        return {
+            "browser_context_id": "one-browser",
+            **fields,
+            **({"context_update": update} if update else {}),
+        }
+
+    response = chat_client.post(root + "/sessions", json=payload(original, title="ctx"))
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["context_ack"]["update_id"] == "original"
+    retry_create = chat_client.post(
+        root + "/sessions", json=payload(original, title="ctx")
+    )
+    assert retry_create.json()["id"] == created["id"]
+    assert retry_create.json()["context_ack"] == created["context_ack"]
+    base = f"{root}/sessions/{created['id']}"
+
+    with patch("app.services.chat_runs.iter_agent_events", new=fake_events):
+        first = started(
+            chat_client.post(base + "/messages", json=payload(content="hi"))
+        )
+        assert "context_ack" not in first
+        assert first["chat_context"]["location"]["city"] == "Đà Nẵng"
+        second = started(
+            chat_client.post(
+                base + "/messages",
+                json=payload(
+                    {"update_id": "second", "timezone": "UTC"}, content="second"
+                ),
+            )
+        )
+        assert second["context_ack"]["location"]["city"] == "Đà Nẵng"
+        movement = started(
+            chat_client.post(
+                base + "/messages",
+                json=payload(
+                    {
+                        "update_id": "move",
+                        "location": {
+                            "source": "browser",
+                            "latitude": 21.03,
+                            "longitude": 105.85,
+                            "accuracy_m": 20,
+                        },
+                    },
+                    content="moved",
+                ),
+            )
+        )
+        assert movement["context_ack"]["location"]["city"] == "Hà Nội"
+        other_browser = started(
+            chat_client.post(
+                base + "/messages",
+                json={
+                    "browser_context_id": "other-browser",
+                    "content": "another device",
+                },
+            )
+        )
+        assert other_browser["chat_context"]["location"] is None
+        assert other_browser["browser_context_id"] == "other-browser"
+        branch = started(
+            chat_client.post(
+                base + "/ask-from-selection",
+                json=payload(
+                    {"update_id": "branch", "timezone": None},
+                    message_id=first["user_message_id"],
+                    target="subsession",
+                    selected_text="hi",
+                    question="expand",
+                ),
+            )
+        )
+        assert branch["session_id"] != created["id"]
+        assert branch["context_ack"]["update_id"] == "branch"
+        assert branch["chat_context"]["timezone"] is None
+        assert branch["chat_context"]["location"]["city"] == "Hà Nội"
+        branch_url = (
+            f"{root}/sessions/{branch['session_id']}/runs/{branch['run_id']}/stream"
+        )
+        replay = started(chat_client.get(branch_url))
+        assert replay == branch
+        stale = started(
+            chat_client.post(
+                base + "/messages", json=payload(original, content="retry")
+            )
+        )
+        assert stale["context_ack"]["timezone"] == "UTC"
+        legacy = started(
+            chat_client.post(
+                base + "/messages",
+                json=payload(
+                    {
+                        "update_id": "legacy",
+                        "location": {"source": "manual", "city": "Hà Nội"},
+                    },
+                    content="older UI",
+                ),
+            )
+        )
+        assert legacy["context_ack"]["location"] is None
+        assert chat_client.patch(
+            root + "/context-preferences", json={"location_enabled": False}
+        ).json() == {"location_enabled": False}
+        replay_after_opt_out = started(chat_client.get(branch_url))
+        assert replay_after_opt_out["chat_context"]["location"] is None
+        assert replay_after_opt_out["context_ack"]["location"] is None
+        regenerated = started(
+            chat_client.post(
+                base + "/regenerate",
+                json=payload(user_message_id=first["user_message_id"]),
+            )
+        )
+    assert observed[-1].now_at == observed[0].now_at
+    assert regenerated["chat_context"] == {
+        "timezone": "Asia/Ho_Chi_Minh",
+        "location_enabled": False,
+        "location": None,
+    }
+    assert observed[-1].location is None
+
+
+def test_sse_resume_and_expired_run_retention(db, user, chat_client, monkeypatch):
+    import subprocess
+    import sys
+    from datetime import timedelta
+
+    from app.db.models import ChatRunRecord
+    from app.services import chat_run_store as store
+
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    session = chat_svc.create_main_session(db, user.id, title="resume")
+    db.commit()
+    url = f"/api/v1/chat/sessions/{session.id}"
+    with patch("app.services.chat_runs.iter_agent_events", new=_fake_agent_events):
+        response = chat_client.post(f"{url}/messages", json={"content": "test replay"})
+    assert response.status_code == 200
+    events = response.text.strip().split("\n\n")
+    cursors = [int(event.splitlines()[0].removeprefix("id: ")) for event in events]
+    assert cursors == list(range(1, len(events) + 1))
+    run = db.scalar(select(ChatRunRecord).where(ChatRunRecord.session_id == session.id))
+    stream_url = f"{url}/runs/{run.id}/stream"
+    replay = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from uuid import UUID
+
+from fastapi.testclient import TestClient
+
+from app.api.deps import get_current_user
+from app.db.models import User
+from app.db.session import SessionLocal
+from app.main import app
+
+user_id, url, cursor = sys.argv[1:]
+with SessionLocal() as db:
+    user = db.get(User, UUID(user_id))
+app.dependency_overrides[get_current_user] = lambda: user
+response = TestClient(app).get(url, headers={"Last-Event-ID": cursor})
+response.raise_for_status()
+print(response.text, end="")
+""",
+            str(user.id),
+            stream_url,
+            str(cursors[1]),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert replay.stdout.strip().split("\n\n") == events[2:]
+    assert (
+        chat_client.get(stream_url, headers={"Last-Event-ID": "-1"}).status_code == 400
+    )
+    assert [m.role for m in chat_svc.list_session_messages(db, session)] == [
+        "user",
+        "assistant",
+    ]
+
+    run.finished_at = store.clock(db) - store.RETENTION - timedelta(seconds=1)
+    db.commit()
+    assert chat_client.get(stream_url).status_code == 404
+    run_id = run.id
+    store.maintain()
+    db.expire_all()
+    assert db.get(ChatRunRecord, run_id) is None
+    assert (
+        len(db.scalars(select(Message).where(Message.session_id == session.id)).all())
+        == 2
+    )
+
+
+def test_worker_lease_expiry_closes_stream_and_fences_old_worker(db, user, chat_client):
+    from datetime import timedelta
+
+    from app.db.models import ChatRunRecord
+    from app.services import chat_run_store as store
+
+    session = chat_svc.create_main_session(db, user.id, title="expired")
+    msg = messages_svc.add_message(db, session, role="user", content="interrupted")
+    run_id, owner = uuid.uuid4(), uuid.uuid4()
+    session.active_run_id = run_id
+    session.run_status = "running"
+    db.add(
+        ChatRunRecord(
+            id=run_id,
+            session_id=session.id,
+            user_id=user.id,
+            user_message_id=msg.id,
+            owner=owner,
+            status="running",
+            lease_until=store.clock(db) - timedelta(seconds=1),
+        )
+    )
+    db.commit()
+
+    with pytest.raises(store.LeaseLost):
+        store.publish(run_id, owner, "message_delta", {"delta": "stale worker"})
+    response = chat_client.get(
+        f"/api/v1/chat/sessions/{session.id}/runs/{run_id}/stream"
+    )
+    assert response.status_code == 200
+    assert "run_interrupted" in response.text
+    assert response.text.count("event: done") == 1
+    assert "stale worker" not in response.text
+    db.refresh(session)
+    assert session.run_status == "error"
+    assert session.active_run_id is None
+    assert [m.role for m in chat_svc.list_session_messages(db, session)] == ["user"]
+
+
+def test_parallel_writers_reserve_only_one_run(db, user, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.db.models import ChatRunRecord
+    from app.services import chat_runs
+
+    session = chat_svc.create_main_session(db, user.id, title="writers")
+    db.commit()
+    session_id, user_id = session.id, user.id
+    ready = Barrier(2)
+
+    def close_worker(coro):
+        coro.close()
+
+    monkeypatch.setattr(chat_runs, "_background", close_worker)
+
+    def send(content):
+        with Session(get_engine()) as worker_db:
+            ready.wait(timeout=3)
+            session = chat_runs.lock_chat_session(worker_db, user_id, session_id)
+            try:
+                chat_runs.ensure_session_idle(worker_db, session)
+            except ConflictError:
+                return None
+            message = messages_svc.add_message(
+                worker_db, session, role="user", content=content
+            )
+            return asyncio.run(
+                chat_runs.start_chat_run(
+                    worker_db,
+                    session=session,
+                    user_message_id=message.id,
+                    model="vibi:gpt-6-luna",
+                )
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(send, ["first", "second"]))
+
+    runs = db.scalars(
+        select(ChatRunRecord).where(ChatRunRecord.session_id == session_id)
+    ).all()
+    assert len(runs) == 1
+    assert set(results) == {None, runs[0].id}
+    assert len(chat_svc.list_session_messages(db, session)) == 1
+
+
+def test_run_deadline_closes_stream_without_assistant(
+    db, user, chat_client, monkeypatch
+):
+    import asyncio
+
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("AGENT_RUN_TIMEOUT", "1")
+    session = chat_svc.create_main_session(db, user.id, title="slow provider")
+    db.commit()
+    closed = False
+
+    async def slow_events(**_):
+        nonlocal closed
+        try:
+            yield {"event": "message_delta", "data": {"delta": "partial"}}
+            await asyncio.sleep(60)
+        finally:
+            closed = True
+
+    with patch("app.services.chat_runs.iter_agent_events", new=slow_events):
+        response = chat_client.post(
+            f"/api/v1/chat/sessions/{session.id}/messages",
+            json={"content": "test deadline"},
+        )
+
+    assert response.status_code == 200
+    assert '"code": "run_timeout"' in response.text
+    assert response.text.count("event: done") == 1
+    assert closed
+    assert [m.role for m in chat_svc.list_session_messages(db, session)] == ["user"]

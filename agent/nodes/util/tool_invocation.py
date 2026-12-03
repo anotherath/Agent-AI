@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from agent.errors import AgentError
 from agent.models import get_chat_model
 from agent.nodes.util.arg_resolution import StepReferenceError, resolve_args
+from agent.nodes.util.run_budget import BudgetExhausted, RunTimeout, charge_tool
 from agent.nodes.util.structured_output import invoke_structured
 from agent.state import ToolResult
 from agent.tools.registry import get_tool
@@ -114,6 +115,7 @@ def invoke_named_tool(
                 and any(field.is_required() for field in schema.model_fields.values())
             ):
                 args = _fill_args_with_llm(tool, query)
+        charge_tool()
         raw = tool.invoke(args)
     except ValidationError:
         return tool_error_result(
@@ -122,6 +124,8 @@ def invoke_named_tool(
             code="invalid_tool_args",
             detail="Tham số tool không đúng schema.",
         )
+    except (BudgetExhausted, RunTimeout):
+        raise
     except AgentError as exc:
         return tool_error_result(**result, args=args, code=exc.code, detail=exc.detail)
     except Exception as exc:  # noqa: BLE001

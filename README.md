@@ -24,6 +24,12 @@ Khi cần dùng chat hoặc đăng nhập Google, tạo `.env` từ `.env.exampl
 
 API mặc định chỉ lắng nghe trên loopback của máy host. Nếu cổng `8000` đã được dùng, đặt `API_PORT` trong `.env` và cập nhật cổng trong `GOOGLE_REDIRECT_URI` cũng như URI callback đăng ký với Google nếu dùng OAuth.
 
+## Dữ liệu vị trí trong chat
+
+Đặt các tệp đã giải nén trong `storage/geo-data/`. Compose mount thư mục này ở `/app/geo-data` với quyền chỉ đọc. Dùng `dbip-city-lite.mmdb` từ [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite) và `cities1000.txt` từ [GeoNames](https://download.geonames.org/export/dump/cities1000.zip). UI ghi nguồn dữ liệu tương ứng. Agent-AI ưu tiên vị trí trình duyệt, rồi thử ước lượng từ IP công cộng. Nếu cả hai nguồn đều thiếu dữ liệu, vị trí để ở trạng thái chưa biết.
+
+Khi chạy sau reverse proxy, đặt `CHAT_CONTEXT_TRUSTED_PROXIES` thành danh sách CIDR của proxy tin cậy, phân cách bằng dấu phẩy. Proxy cần chuyển IP qua `X-Forwarded-For`. Với cấu hình mặc định, backend dùng địa chỉ kết nối trực tiếp và bỏ qua IP nội bộ.
+
 ## Xem log và dừng
 
 ```bash

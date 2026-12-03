@@ -8,6 +8,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from tavily import TavilyClient
 
+from agent.nodes.util.run_budget import call_timeout
 from agent.tools.search.client import (
     compact_tavily_extract_payload,
     require_api_key,
@@ -47,6 +48,7 @@ def tavily_extract(
         client = TavilyClient(api_key=require_api_key())
         raw = client.extract(
             urls=url.strip(),
+            timeout=call_timeout("tool"),
             extract_depth=extract_depth,
             format=format,
         )

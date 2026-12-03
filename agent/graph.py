@@ -20,8 +20,12 @@ from agent.nodes import (
     tool_execution_node,
     tool_select_node,
 )
+from agent.nodes.util.run_budget import (
+    active_budget,
+    budget_scope,
+    invoke_with_deadline,
+)
 from agent.state import AgentState, initial_state
-
 
 # --- Conditional edges: đọc state → tên node tiếp theo ---
 
@@ -44,6 +48,9 @@ def _route_after_tool_execution(
     state: AgentState,
 ) -> Literal["generate", "gather_review"]:
     """Từ orchestrator → generate; từ gather_review (thiếu 1 tool) → quay lại review."""
+    budget = active_budget.get()
+    if budget and budget.exhausted():
+        return "generate"
     nxt = state.get("after_tool_next") or "generate"
     if nxt == "gather_review":
         return "gather_review"
@@ -54,6 +61,9 @@ def _route_after_review(
     state: AgentState,
 ) -> Literal["generate", "tool_select", "planner"]:
     """đủ → generate | thiếu 1 → tool_select | thiếu nhiều → planner."""
+    budget = active_budget.get()
+    if budget and budget.exhausted():
+        return "generate"
     review = state.get("review")
     if review is None:
         return "generate"
@@ -140,8 +150,8 @@ def run_agent(
     state = initial_state(
         query, user_id=user_id, messages=messages, model=model, **kwargs
     )
-    with llm_model_scope(model):
-        return asyncio.run(graph.ainvoke(state))
+    with llm_model_scope(model), budget_scope() as budget:
+        return asyncio.run(invoke_with_deadline(graph, state, budget))
 
 
 __all__ = [

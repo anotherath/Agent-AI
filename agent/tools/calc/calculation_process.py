@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from agent.nodes.util.run_budget import call_timeout
 from agent.tools.calc.safe import to_tool_result
 
 _TIME_LIMIT_SECONDS = 5
@@ -22,6 +23,7 @@ def run_calculation(
     request = json.dumps([tool, expression, *args], ensure_ascii=True)
     if len(request) > _MAX_INPUT_BYTES:
         return to_tool_result({"error": "Đầu vào phép tính quá dài"})
+    timeout = min(_TIME_LIMIT_SECONDS, call_timeout("tool"))
     try:
         completed = subprocess.run(
             [sys.executable, "-c", _WORKER_COMMAND],
@@ -29,11 +31,11 @@ def run_calculation(
             capture_output=True,
             encoding="utf-8",
             cwd=_PROJECT_ROOT,
-            timeout=_TIME_LIMIT_SECONDS,
+            timeout=timeout,
             check=True,
         )
     except subprocess.TimeoutExpired:
-        error = f"Phép tính vượt quá giới hạn {_TIME_LIMIT_SECONDS} giây"
+        error = f"Phép tính vượt quá giới hạn {timeout:g} giây"
     except (OSError, subprocess.CalledProcessError):
         error = "Tiến trình tính toán thất bại"
     else:

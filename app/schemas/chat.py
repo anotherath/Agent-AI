@@ -8,8 +8,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.chat_context import ContextAck, ContextRequest
 
-class ChatSessionCreate(BaseModel):
+
+class ChatSessionCreate(ContextRequest):
     title: str | None = None
     project_id: uuid.UUID | None = None
 
@@ -24,6 +26,7 @@ class ChatSessionOut(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID | None
     title: str | None
+    context_ack: ContextAck | None = None
     is_main: bool
     is_pinned: bool
     pinned_at: datetime | None
@@ -84,7 +87,7 @@ class MessageOut(BaseModel):
     created_at: datetime
 
 
-class MessageRegenerateRequest(BaseModel):
+class MessageRegenerateRequest(ContextRequest):
     """Optional override; default = latest user message on the session."""
 
     user_message_id: uuid.UUID | None = None
@@ -94,7 +97,7 @@ class MessageRegenerateRequest(BaseModel):
     )
 
 
-class ChatMessageCreate(BaseModel):
+class ChatMessageCreate(ContextRequest):
     content: str = Field(min_length=1)
     file_ids: list[uuid.UUID] | None = None  # reserved; ignored this phase
     model: str | None = Field(
@@ -103,7 +106,7 @@ class ChatMessageCreate(BaseModel):
     )
 
 
-class MessageEditRequest(BaseModel):
+class MessageEditRequest(ContextRequest):
     content: str = Field(min_length=1)
     model: str | None = Field(
         default=None,
@@ -111,7 +114,7 @@ class MessageEditRequest(BaseModel):
     )
 
 
-class AskFromSelectionRequest(BaseModel):
+class AskFromSelectionRequest(ContextRequest):
     message_id: uuid.UUID
     selected_text: str = Field(min_length=1)
     question: str = Field(min_length=1)

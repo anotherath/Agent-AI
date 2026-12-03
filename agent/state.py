@@ -21,7 +21,7 @@ from agent.config import (
 
 RouteKind = Literal["direct", "single_tool", "multi_plan"]
 ReviewNext = Literal["generate", "single_tool", "multi_plan"]
-DecidedBy = Literal["jev", "llm"]
+DecidedBy = Literal["jev", "llm", "context"]
 AfterToolNext = Literal["generate", "gather_review"]
 
 
@@ -29,7 +29,7 @@ AfterToolNext = Literal["generate", "gather_review"]
 
 
 class PlanStep(BaseModel):
-    """Một bước trong plan. tool_args: literal, `$stepN.path`, hoặc template chứa `$stepN.path`."""
+    """Một bước trong plan với tham số literal hoặc tham chiếu `$stepN.path`."""
 
     tool_name: str
     tool_args: dict[str, Any] = Field(default_factory=dict)
@@ -41,6 +41,8 @@ class RouteDecision(BaseModel):
 
     route: RouteKind
     reason: str = ""
+    tool_name: str | None = None
+    tool_args: dict[str, Any] | None = None
     confidence: float | None = None  # từ Jev; LLM → null
     decided_by: DecidedBy = "llm"
 

@@ -10,6 +10,7 @@ from langchain_core.tools import BaseTool
 
 from agent.tools import get_tools
 from agent.tools.search.client import tavily_api_key
+from agent.turn_context import active_turn_context
 
 if TYPE_CHECKING:
     from agent.state import PlanStep, ReviewDecision, RouteDecision
@@ -23,12 +24,17 @@ NO_TOOL_DESCRIPTION = (
 
 
 def get_tool_map() -> dict[str, BaseTool]:
-    return _get_tool_map(bool(tavily_api_key()))
+    turn = active_turn_context.get()
+    return _get_tool_map(bool(tavily_api_key()), bool(turn and turn.timezone))
 
 
-@lru_cache(maxsize=2)
-def _get_tool_map(search_enabled: bool) -> dict[str, BaseTool]:
-    return {tool.name: tool for tool in get_tools(search_enabled=search_enabled)}
+@lru_cache(maxsize=4)
+def _get_tool_map(search_enabled: bool, clock_known: bool) -> dict[str, BaseTool]:
+    return {
+        tool.name: tool
+        for tool in get_tools(search_enabled=search_enabled)
+        if not (clock_known and tool.name == "time_now")
+    }
 
 
 def get_tool(name: str) -> BaseTool:

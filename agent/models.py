@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
 from agent.llm_providers import resolve_model
+from agent.nodes.util.run_budget import call_timeout
 
 load_dotenv()
 
@@ -123,12 +124,15 @@ def _cached_chat_model(
     max_tokens: int,
     top_p: float | None,
     top_k: int | None,
+    timeout: float,
 ) -> ChatOpenAI:
     kwargs: dict = {
         "model": upstream_model,
         "api_key": api_key,
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "timeout": timeout,
+        "max_retries": 0,
     }
     if base_url:
         kwargs["base_url"] = base_url
@@ -169,6 +173,7 @@ def get_chat_model(
         ),
         top_p=_optional_float("OPENAI_TOP_P", top_p),
         top_k=_optional_int("OPENAI_TOP_K", top_k),
+        timeout=call_timeout("model"),
     )
 
 

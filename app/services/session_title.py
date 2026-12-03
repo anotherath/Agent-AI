@@ -68,7 +68,9 @@ def generate_session_title(first_message: str) -> str:
 
     try:
         from agent.models import get_chat_model
+        from agent.nodes.util.run_budget import charge_model
 
+        charge_model()
         llm = get_chat_model(temperature=0.2)
         resp = llm.invoke(
             [

@@ -22,6 +22,7 @@ from agent.tools.registry import (
     tool_select_catalog_text,
     tool_select_names_sorted,
 )
+from agent.turn_context import turn_context_hint
 
 # Số tin gần nhất đưa vào pick (tránh phình context).
 TOOL_SELECT_HISTORY_LIMIT = 6
@@ -86,7 +87,7 @@ def pick_single_tool(
     else:
         allowed = ", ".join(known_tool_names_sorted()) or "(không có)"
         catalog = tool_catalog_text()
-    system = TOOL_SELECT_SYSTEM.format(tool_catalog=catalog)
+    system = TOOL_SELECT_SYSTEM.format(tool_catalog=catalog) + turn_context_hint()
     user = TOOL_SELECT_USER.format(
         query=query,
         recent_messages=_format_recent_messages(messages, limit=history_limit),

@@ -21,6 +21,8 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+psycopg2://agent_ai:agent_ai_local@db:5432/agent_ai
+    volumes:
+      - ./storage/geo-data:/app/geo-data:ro
     depends_on:
       db:
         condition: service_healthy

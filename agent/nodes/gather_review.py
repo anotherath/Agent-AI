@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.nodes.util.run_budget import BudgetExhausted, active_budget
 from agent.routing import decide_review
 from agent.state import (
     DEFAULT_JEV_CONFIDENCE_THRESHOLD,
@@ -21,10 +22,14 @@ def gather_review_node(state: AgentState) -> dict[str, Any]:
         state.get("jev_confidence_threshold", DEFAULT_JEV_CONFIDENCE_THRESHOLD)
     )
 
-    if review_count > max_loops:
+    budget = active_budget.get()
+    budget_exhausted = budget is not None and budget.exhausted()
+    if review_count > max_loops or budget_exhausted:
         review = ReviewDecision(
             next="generate",
-            reason="max_review_loops exceeded",
+            reason="run_budget_exhausted"
+            if budget_exhausted
+            else "max_review_loops exceeded",
             confidence=None,
             decided_by="llm",
         )
@@ -34,12 +39,15 @@ def gather_review_node(state: AgentState) -> dict[str, Any]:
             "after_tool_next": "generate",
         }
 
-    review = decide_review(
-        query=state.get("query") or "",
-        tool_results=list(state.get("tool_results") or []),
-        tool_catalog=tool_catalog_text(),
-        threshold=threshold,
-    )
+    try:
+        review = decide_review(
+            query=state.get("query") or "",
+            tool_results=list(state.get("tool_results") or []),
+            tool_catalog=tool_catalog_text(),
+            threshold=threshold,
+        )
+    except BudgetExhausted:
+        review = ReviewDecision(next="generate", reason="run_budget_exhausted")
 
     after_tool_next = "gather_review" if review.next == "single_tool" else "generate"
     return {

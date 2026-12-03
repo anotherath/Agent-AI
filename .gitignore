@@ -76,3 +76,5 @@ temp/
 .langgraph_api/
 .turbo/
 .cursor/
+
+/storage/geo-data/

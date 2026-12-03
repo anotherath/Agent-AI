@@ -21,6 +21,10 @@ class Settings(BaseSettings):
         description="PostgreSQL connection URL.",
     )
 
+    dbip_city_path: str = "/app/geo-data/dbip-city-lite.mmdb"
+    geonames_cities_path: str = "/app/geo-data/cities1000.txt"
+    chat_context_trusted_proxies: str = ""
+
     # Google OAuth (Authorization Code + PKCE)
     google_client_id: str | None = Field(default=None, validation_alias="GOOGLE_CLIENT_ID")
     google_client_secret: str | None = Field(

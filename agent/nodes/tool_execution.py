@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.nodes.util.run_budget import BudgetExhausted
 from agent.nodes.util.tool_invocation import invoke_named_tool, tool_error_result
 from agent.state import AgentState
 from agent.tools.registry import (
@@ -46,13 +47,18 @@ def tool_execution_node(state: AgentState) -> dict[str, Any]:
         )
         return {"tool_results": tool_results, "step_index": step}
 
-    entry = invoke_named_tool(
-        tool_name=resolved,
-        tool_args=tool_args,
-        query=query,
-        tool_results=tool_results,
-        step=step,
-    )
+    try:
+        entry = invoke_named_tool(
+            tool_name=resolved,
+            tool_args=tool_args,
+            query=query,
+            tool_results=tool_results,
+            step=step,
+        )
+    except BudgetExhausted:
+        if not tool_results:
+            raise
+        return {"after_tool_next": "generate"}
     tool_results.append(entry)
     return {"tool_results": tool_results, "step_index": step}
 

@@ -49,7 +49,8 @@ Nhiệm vụ:
 - Chọn đúng một route.
 
 Quy tắc:
-- Bạn không được chọn tool ở đây.
+- Với single_tool, điền tool_name và tool_args đúng schema nếu đã đủ thông tin.
+- Dùng lịch sử để hiểu câu trả lời bổ sung cho câu hỏi trước, ví dụ địa điểm còn thiếu.
 - Không được trả lời câu hỏi của user.
 - Bạn là llm nên bạn không biết được thời gian thực hiện tại nên bạn cần xem thời gian hiện tại từ tool khi người dùng yêu cầu câu hỏi liên quan đến thời gian hiện tại.
 - Bạn là llm nên bạn không biết được các thông tin hiện tại trên internet nên bạn cần tìm kiếm thông tin trên internet từ tool khi người dùng yêu cầu câu hỏi liên quan đến thông tin hiện tại ở thế giới thực.

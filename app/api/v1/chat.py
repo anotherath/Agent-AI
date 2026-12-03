@@ -5,20 +5,15 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
-
 from agent.llm_providers import (
     MissingModelCredentialError,
     UnknownModelError,
     is_known_model,
     resolve_model,
 )
+from agent.turn_context import TurnContext
 from app.api.deps import get_current_user
 from app.api.errors import raise_service_error
-from app.api.sse import stream_run_sse
-from app.db.models import ChatSession, User
 from app.db.session import get_db
 from app.schemas.chat import (
     AskFromSelectionRequest,
@@ -34,15 +29,23 @@ from app.schemas.chat import (
     SessionSearchHitOut,
     SessionSearchOut,
 )
-from app.services import chat_runs
-from app.services import chat_sessions as chat_svc
-from app.services import messages as messages_svc
+from app.schemas.chat_context import ContextAck, ContextPreferences
 from app.services.chat_sessions import (
     DEFAULT_SESSION_PAGE_LIMIT,
     MAX_SESSION_PAGE_LIMIT,
     MIN_SEARCH_QUERY_LEN,
 )
 from app.services.errors import ServiceError
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from app.api.sse import stream_run_sse
+from app.db.models import ChatSession, User
+from app.services import chat_context as context_svc
+from app.services import chat_runs
+from app.services import chat_sessions as chat_svc
+from app.services import messages as messages_svc
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -102,9 +105,7 @@ def _session_out(
     has_unread: bool | None = None,
 ) -> ChatSessionOut:
     unread = (
-        has_unread
-        if has_unread is not None
-        else chat_svc.session_has_unread(db, row)
+        has_unread if has_unread is not None else chat_svc.session_has_unread(db, row)
     )
     return ChatSessionOut(
         id=row.id,
@@ -142,17 +143,23 @@ def _sessions_out(db: Session, rows: list[ChatSession]) -> list[ChatSessionOut]:
 
 async def _start_and_stream(
     *,
-    user: User,
+    db: Session,
     session: ChatSession,
     user_msg,
     model: str,
+    context_ack: ContextAck | None = None,
+    turn_context: TurnContext | None = None,
+    browser_context_id: str | None = None,
 ) -> StreamingResponse:
     try:
         run_id = await chat_runs.start_chat_run(
-            user_id=user.id,
-            session_id=session.id,
+            db,
+            session=session,
             user_message_id=user_msg.id,
             model=model,
+            context_ack=context_ack,
+            turn_context=turn_context,
+            browser_context_id=browser_context_id,
         )
     except ServiceError as exc:
         raise_service_error(exc)
@@ -237,8 +244,7 @@ def search_sessions(
     sessions = [h.session for h in hits]
     # Heal running + unread như list sessions.
     out_sessions = {
-        s.id: so
-        for s, so in zip(sessions, _sessions_out(db, sessions), strict=True)
+        s.id: so for s, so in zip(sessions, _sessions_out(db, sessions), strict=True)
     }
     items = [
         SessionSearchHitOut(
@@ -261,24 +267,48 @@ def search_sessions(
     )
 
 
+@router.get("/context-preferences", response_model=ContextPreferences)
+def get_context_preferences(
+    user: Annotated[User, Depends(get_current_user)],
+) -> ContextPreferences:
+    return ContextPreferences(location_enabled=user.location_enabled)
+
+
+@router.patch("/context-preferences", response_model=ContextPreferences)
+def patch_context_preferences(
+    body: ContextPreferences,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ContextPreferences:
+    account = context_svc.lock_account(db, user.id)
+    context_svc.set_location_preference(db, account, body.location_enabled)
+    db.commit()
+    return body
+
+
 @router.post("/sessions", response_model=ChatSessionOut, status_code=201)
 def create_session(
     body: ChatSessionCreate,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> ChatSessionOut:
     try:
-        row = chat_svc.create_main_session(
-            db,
-            user.id,
-            title=body.title,
-            project_id=body.project_id,
+        row = context_svc.replayed_creation(db, user, body)
+        if row is None:
+            row = chat_svc.create_main_session(
+                db, user.id, title=body.title, project_id=body.project_id
+            )
+        ack, _ = context_svc.prepare_context(
+            db, user, row, body, request, creating=True
         )
         db.commit()
         db.refresh(row)
     except ServiceError as exc:
         raise_service_error(exc)
-    return _session_out(db, row)
+    result = _session_out(db, row)
+    result.context_ack = ack
+    return result
 
 
 @router.get("/sessions/{session_id}", response_model=ChatSessionOut)
@@ -318,9 +348,7 @@ def patch_session(
     db: Annotated[Session, Depends(get_db)],
 ) -> ChatSessionOut:
     try:
-        row = chat_svc.update_session_title(
-            db, user.id, session_id, title=body.title
-        )
+        row = chat_svc.update_session_title(db, user.id, session_id, title=body.title)
         db.commit()
         db.refresh(row)
     except ServiceError as exc:
@@ -451,29 +479,35 @@ def get_context(
 async def stream_existing_run(
     session_id: uuid.UUID,
     run_id: uuid.UUID,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
     """Reconnect SSE tới run đang chạy / vừa xong (replay + live)."""
     try:
         session = chat_svc.get_owned_session(db, user.id, session_id)
-        session = chat_runs.heal_stale_run_state(db, session)
     except ServiceError as exc:
         raise_service_error(exc)
 
-    run = chat_runs.get_run(run_id)
+    run = chat_runs.get_run(db, run_id)
     if run is None or run.session_id != session.id or run.user_id != user.id:
-        # Heal leftover DB "running" when process no longer has the run.
-        if (
-            session.active_run_id == run_id
-            and session.run_status == "running"
-            and not chat_runs.get_run(run_id)
-        ):
-            chat_runs.heal_stale_run_state(db, session)
         raise HTTPException(status_code=404, detail="Run not found")
 
+    raw_sequence = request.headers.get("last-event-id", "0")
+    if (
+        not raw_sequence.isascii()
+        or not raw_sequence.isdecimal()
+        or len(raw_sequence) > 10
+    ):
+        raise HTTPException(status_code=400, detail="Invalid Last-Event-ID")
+    after = int(raw_sequence)
+    if after > run.last_sequence:
+        raise HTTPException(status_code=400, detail="Invalid Last-Event-ID")
+
+    # Release the request connection before waiting for SSE events.
+    db.rollback()
     return StreamingResponse(
-        stream_run_sse(run_id),
+        stream_run_sse(run_id, after),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )
@@ -483,12 +517,14 @@ async def stream_existing_run(
 async def post_message(
     session_id: uuid.UUID,
     body: ChatMessageCreate,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
     catalog_model = _resolve_request_model(body.model)
     try:
-        session = chat_svc.get_owned_session(db, user.id, session_id)
+        context_svc.lock_account(db, user.id)
+        session = chat_runs.lock_chat_session(db, user.id, session_id)
         chat_runs.ensure_session_idle(db, session)
         latest = messages_svc.latest_message(db, session)
         user_msg = messages_svc.add_message(
@@ -500,17 +536,20 @@ async def post_message(
             parent_message_id=latest.id if latest is not None else None,
         )
         chat_svc.mark_session_read(db, user.id, session.id)
-        db.commit()
-        db.refresh(user_msg)
-        db.refresh(session)
+        ack, turn = context_svc.prepare_context(
+            db, user, session, body, request, message=user_msg
+        )
     except ServiceError as exc:
         raise_service_error(exc)
 
     return await _start_and_stream(
-        user=user,
+        db=db,
         session=session,
         user_msg=user_msg,
         model=catalog_model,
+        context_ack=ack,
+        turn_context=turn,
+        browser_context_id=body.browser_context_id,
     )
 
 
@@ -518,11 +557,14 @@ async def post_message(
 async def regenerate_message(
     session_id: uuid.UUID,
     body: MessageRegenerateRequest,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
     """Re-run from an existing user message — no duplicate user row."""
     try:
+        context_svc.lock_account(db, user.id)
+        chat_runs.lock_chat_session(db, user.id, session_id)
         target_session, user_msg = messages_svc.prepare_regenerate_target(
             db,
             user.id,
@@ -535,17 +577,20 @@ async def regenerate_message(
         catalog_model = _resolve_request_model(requested_model)
         chat_runs.ensure_session_idle(db, target_session)
         chat_svc.mark_session_read(db, user.id, target_session.id)
-        db.commit()
-        db.refresh(user_msg)
-        db.refresh(target_session)
+        ack, turn = context_svc.prepare_context(
+            db, user, target_session, body, request, message=user_msg, regenerate=True
+        )
     except ServiceError as exc:
         raise_service_error(exc)
 
     return await _start_and_stream(
-        user=user,
+        db=db,
         session=target_session,
         user_msg=user_msg,
         model=catalog_model,
+        context_ack=ack,
+        turn_context=turn,
+        browser_context_id=body.browser_context_id,
     )
 
 
@@ -554,11 +599,14 @@ async def edit_message(
     session_id: uuid.UUID,
     message_id: uuid.UUID,
     body: MessageEditRequest,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
     catalog_model = _resolve_request_model(body.model)
     try:
+        context_svc.lock_account(db, user.id)
+        chat_runs.lock_chat_session(db, user.id, session_id)
         target_session, user_msg = messages_svc.prepare_edit_target(
             db,
             user.id,
@@ -573,17 +621,20 @@ async def edit_message(
         user_msg.metadata_ = meta
         db.add(user_msg)
         chat_svc.mark_session_read(db, user.id, target_session.id)
-        db.commit()
-        db.refresh(user_msg)
-        db.refresh(target_session)
+        ack, turn = context_svc.prepare_context(
+            db, user, target_session, body, request, message=user_msg, edited=True
+        )
     except ServiceError as exc:
         raise_service_error(exc)
 
     return await _start_and_stream(
-        user=user,
+        db=db,
         session=target_session,
         user_msg=user_msg,
         model=catalog_model,
+        context_ack=ack,
+        turn_context=turn,
+        browser_context_id=body.browser_context_id,
     )
 
 
@@ -591,11 +642,23 @@ async def edit_message(
 async def ask_from_selection(
     session_id: uuid.UUID,
     body: AskFromSelectionRequest,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
     catalog_model = _resolve_request_model(body.model)
     try:
+        context_svc.lock_account(db, user.id)
+        session = chat_runs.lock_chat_session(db, user.id, session_id)
+        if body.target == "main":
+            destination = (
+                chat_svc.get_owned_session(db, user.id, session.parent_session_id)
+                if session.parent_session_id is not None
+                else session
+            )
+            chat_runs.ensure_session_idle(db, destination)
+        elif not session.is_main:
+            chat_runs.ensure_session_idle(db, session)
         target_session, user_msg = messages_svc.prepare_ask_from_selection(
             db,
             user.id,
@@ -611,15 +674,18 @@ async def ask_from_selection(
         user_msg.metadata_ = meta
         db.add(user_msg)
         chat_svc.mark_session_read(db, user.id, target_session.id)
-        db.commit()
-        db.refresh(user_msg)
-        db.refresh(target_session)
+        ack, turn = context_svc.prepare_context(
+            db, user, target_session, body, request, message=user_msg
+        )
     except ServiceError as exc:
         raise_service_error(exc)
 
     return await _start_and_stream(
-        user=user,
+        db=db,
         session=target_session,
         user_msg=user_msg,
         model=catalog_model,
+        context_ack=ack,
+        turn_context=turn,
+        browser_context_id=body.browser_context_id,
     )

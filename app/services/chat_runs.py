@@ -1,407 +1,436 @@
-"""Background chat runs: agent tiếp tục khi SSE disconnect."""
+"""Lượt chat chạy nền; các worker chia sẻ trạng thái và replay SSE qua PostgreSQL."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any
-
-from sqlalchemy import func, select
+from dataclasses import dataclass
+from time import monotonic
+from uuid import UUID, uuid4
 
 from agent.errors import AgentError, EmptyAnswerError
-from agent.models import llm_model_scope
-from app.db.models import ChatSession, Message, User
+from agent.turn_context import TurnContext
 from app.db.session import SessionLocal
-from app.services import chat_sessions as chat_svc
-from app.services.agent_run import iter_agent_events
-from app.services.chat_sessions import assemble_context_messages
+from app.schemas.chat_context import ContextAck
+from app.services.chat_context import context_snapshot
 from app.services.errors import ConflictError, NotFoundError
 from app.services.messages import add_message, messages_to_agent_history
+from app.services.selection_directives import expand_selection_directives
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from agent.models import llm_model_scope
+from agent.nodes.util.run_budget import RunTimeout, budget_scope
+from app.db.models import ChatRunRecord, ChatSession, Message, User
+from app.services import chat_run_store as store
+from app.services import chat_sessions as chat_svc
+from app.services.agent_run import iter_agent_events
 from app.services.session_title import generate_session_title, should_autotitle
 
 logger = logging.getLogger(__name__)
-
-_SENTINEL: object = object()
-_RUN_TTL_SECONDS = 600
+_tasks: set[asyncio.Task] = set()
 
 
-@dataclass
+@dataclass(frozen=True)
 class ChatRun:
-    run_id: uuid.UUID
-    session_id: uuid.UUID
-    user_id: uuid.UUID
-    user_message_id: uuid.UUID
-    model: str | None = None  # catalog id provider:name
-    history: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
-    subscribers: list[asyncio.Queue] = field(default_factory=list)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    task: asyncio.Task[None] | None = None
-    finished: bool = False
-    status: str = "running"  # running | ok | error
+    run_id: UUID
+    session_id: UUID
+    user_id: UUID
+    user_message_id: UUID
+    owner: UUID
+    model: str
+    context_ack: ContextAck | None = None
+    turn_context: TurnContext | None = None
+    browser_context_id: str | None = None
 
 
-_runs: dict[str, ChatRun] = {}
+def _background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
-def get_run(run_id: uuid.UUID | str) -> ChatRun | None:
-    return _runs.get(str(run_id))
+def lock_chat_session(db: Session, user_id: UUID, session_id: UUID) -> ChatSession:
+    session = chat_svc.get_owned_session(db, user_id, session_id)
+    if session.parent_session_id:
+        store.locked_session(db, session.parent_session_id)
+    locked = store.locked_session(db, session.id)
+    if locked is None:
+        raise NotFoundError("Chat session not found")
+    return locked
 
 
-def _session_message_count(db, session_id: uuid.UUID) -> int:
-    return int(
-        db.scalar(
-            select(func.count())
-            .select_from(Message)
-            .where(Message.session_id == session_id)
-        )
-        or 0
-    )
-
-
-def _persist_session_title(
-    db,
-    *,
-    user_id: uuid.UUID,
-    session: ChatSession,
-    title: str,
-) -> str:
-    updated = chat_svc.update_session_title(db, user_id, session.id, title=title)
-    db.commit()
-    session.title = updated.title
-    return updated.title or title
-
-
-def _set_run_state(
-    db,
-    session_id: uuid.UUID,
-    *,
-    run_status: str,
-    active_run_id: uuid.UUID | None,
-) -> None:
-    row = db.get(ChatSession, session_id)
-    if row is None:
-        return
-    row.run_status = run_status
-    row.active_run_id = active_run_id
-    row.updated_at = datetime.now(UTC)
-    db.add(row)
-    db.commit()
-
-
-def _is_run_live(run_id: uuid.UUID | None) -> bool:
-    if run_id is None:
-        return False
-    run = _runs.get(str(run_id))
-    return run is not None and not run.finished
-
-
-def heal_stale_run_state(db, session: ChatSession) -> ChatSession:
-    """Nếu DB nói running nhưng process không còn run → idle. Không raise.
-
-    Trust the row already loaded for the request — no per-call refresh.
-    """
-    if session.run_status != "running":
-        return session
-    if _is_run_live(session.active_run_id):
-        return session
-
-    # Stale: clear bằng connection riêng — không commit dirty của request session.
-    side = SessionLocal()
-    try:
-        row = side.get(ChatSession, session.id)
-        if (
-            row is not None
-            and row.run_status == "running"
-            and not _is_run_live(row.active_run_id)
-        ):
-            row.run_status = "idle"
-            row.active_run_id = None
-            side.add(row)
-            side.commit()
-            session.run_status = "idle"
-            session.active_run_id = None
-    finally:
-        side.close()
-
+def heal_stale_run_state(db: Session, session: ChatSession) -> ChatSession:
+    if session.run_status == "running":
+        # Read endpoints heal in a separate transaction.
+        with SessionLocal() as side, side.begin():
+            locked = store.locked_session(side, session.id)
+            if locked:
+                store.expire_session_run(side, locked)
+        db.refresh(session)
     return session
 
 
-def ensure_session_idle(db, session: ChatSession) -> None:
-    """Heal stale run rồi 409 nếu vẫn đang running."""
-    heal_stale_run_state(db, session)
+def ensure_session_idle(db: Session, session: ChatSession) -> None:
+    store.expire_session_run(db, session)
     if session.run_status == "running":
         raise ConflictError("Session already has an active run")
 
 
-async def _publish(run: ChatRun, event: str, data: dict[str, Any]) -> None:
-    item = (event, data)
-    async with run.lock:
-        run.history.append(item)
-        subscribers = list(run.subscribers)
-    for queue in subscribers:
-        queue.put_nowait(item)
+def get_run(db: Session, run_id: UUID) -> ChatRunRecord | None:
+    row = db.get(ChatRunRecord, run_id)
+    if row and row.finished_at and row.finished_at < store.clock(db) - store.RETENTION:
+        return None
+    return row
 
 
-async def _finish(run: ChatRun, *, status: str) -> None:
-    run.status = status
-    await _publish(run, "done", {"run_id": str(run.run_id), "status": status})
-    async with run.lock:
-        run.finished = True
-        subscribers = list(run.subscribers)
-        run.subscribers.clear()
-    for queue in subscribers:
-        queue.put_nowait(_SENTINEL)
-
-
-async def _cleanup_later(run_id: str) -> None:
-    await asyncio.sleep(_RUN_TTL_SECONDS)
-    run = _runs.get(run_id)
-    if run is not None and run.finished:
-        _runs.pop(run_id, None)
-
-
-async def _update_run_title(
-    db, *, run: ChatRun, session: ChatSession, query: str
-) -> None:
-    try:
-        with llm_model_scope(run.model):
-            title = await asyncio.to_thread(generate_session_title, query)
-        if title:
-            saved = _persist_session_title(
-                db, user_id=run.user_id, session=session, title=title
-            )
-            await _publish(
-                run, "session_updated", {"session_id": str(session.id), "title": saved}
-            )
-    except Exception as exc:  # noqa: BLE001
-        db.rollback()
-        logger.warning(
-            "Chat run %s title update failed (%s)", run.run_id, type(exc).__name__
+async def start_chat_run(
+    db: Session,
+    *,
+    session: ChatSession,
+    user_message_id: UUID,
+    model: str,
+    context_ack: ContextAck | None = None,
+    turn_context: TurnContext | None = None,
+    browser_context_id: str | None = None,
+) -> UUID:
+    # The API locks the session before writing or editing the user message.
+    ensure_session_idle(db, session)
+    run = ChatRun(
+        uuid4(),
+        session.id,
+        session.user_id,
+        user_message_id,
+        uuid4(),
+        model,
+        context_ack=context_ack,
+        turn_context=turn_context,
+        browser_context_id=browser_context_id,
+    )
+    db.add(
+        ChatRunRecord(
+            id=run.run_id,
+            session_id=run.session_id,
+            user_id=run.user_id,
+            user_message_id=run.user_message_id,
+            owner=run.owner,
+            status="running",
+            lease_until=store.clock(db) + store.LEASE,
         )
+    )
+    session.run_status = "running"
+    session.active_run_id = run.run_id
+    db.commit()
+    _background(_execute_run(run))
+    return run.run_id
 
 
-async def _execute_run(run: ChatRun) -> None:
-    db = None
-    title_task: asyncio.Task[None] | None = None
-    try:
-        db = SessionLocal()
-        user = db.get(User, run.user_id)
+def _run_inputs(run: ChatRun):
+    with SessionLocal() as db:
         session = db.get(ChatSession, run.session_id)
-        user_message = db.get(Message, run.user_message_id)
-        if user is None or session is None or user_message is None:
-            await _publish(
-                run,
-                "error",
-                {
-                    "code": "not_found",
-                    "detail": "Run context missing",
-                    "run_id": str(run.run_id),
-                },
-            )
-            _set_run_state(db, run.session_id, run_status="error", active_run_id=None)
-            await _finish(run, status="error")
-            return
-
-        await _publish(
-            run,
-            "run_started",
-            {
-                "run_id": str(run.run_id),
-                "session_id": str(session.id),
-                "user_message_id": str(user_message.id),
-            },
+        message = db.get(Message, run.user_message_id)
+        account = db.get(User, run.user_id)
+        if session is None or message is None or account is None:
+            raise NotFoundError("Run context missing")
+        turn = run.turn_context or context_snapshot(
+            message, location_enabled=account.location_enabled
         )
-
-        from app.services.selection_directives import expand_selection_directives
-
-        query = expand_selection_directives(user_message.content)
-        msg_count = _session_message_count(db, session.id)
-        if should_autotitle(session, message_count=msg_count):
-            title_task = asyncio.create_task(
-                _update_run_title(db, run=run, session=session, query=query)
-            )
-
-        # Khi regenerate, chỉ lấy các lượt trước user message đích.
-        history_rows: list[Message] = []
-        for row in assemble_context_messages(db, session):
-            if row.id == user_message.id:
+        if not account.location_enabled:
+            turn = turn.without_location()
+        history = []
+        for row in chat_svc.assemble_context_messages(db, session):
+            if row.id == message.id:
                 break
-            history_rows.append(row)
-        history = messages_to_agent_history(history_rows)
-
-        completion: dict[str, Any] | None = None
-        errored = False
-        stream = iter_agent_events(
-            query=query,
-            user_id=str(user.id),
-            history=history,
-            run_id=str(run.run_id),
-            session_id=str(run.session_id),
-            model=run.model,
+            history.append(row)
+        count = db.scalar(
+            select(func.count())
+            .select_from(Message)
+            .where(Message.session_id == session.id)
         )
-        # Trace và model scope được mở, đọc, đóng trong cùng một task.
-        async with aclosing(stream):
-            async for evt in stream:
-                name = evt["event"]
-                data = evt.get("data") or {}
-                if name == "message_completed":
-                    completion = data
-                    continue
-                if name == "error":
-                    errored = True
-                    await _publish(run, name, {**data, "run_id": str(run.run_id)})
-                    break
-                await _publish(run, name, data)
+        return (
+            expand_selection_directives(message.content),
+            messages_to_agent_history(history),
+            should_autotitle(session, message_count=count or 0),
+            turn,
+            account.location_enabled,
+        )
 
-        if errored:
-            db.rollback()
+
+def _complete(
+    run: ChatRun, *, content: str = "", steps=None, error: dict | None = None
+):
+    with SessionLocal() as db, db.begin():
+        session = store.locked_session(db, run.session_id)
+        row = store.owned_run(db, run.run_id, run.owner)
+        if session is None or session.active_run_id != row.id:
+            raise store.LeaseLost()
+        if error is not None:
+            store.append_event(db, row, "error", {**error, "run_id": str(row.id)})
         else:
-            assistant_content = str((completion or {}).get("content") or "")
-            if not assistant_content.strip():
-                raise EmptyAnswerError()
-            assistant_meta: dict[str, Any] = {
-                "run_id": str(run.run_id),
-                "steps": list((completion or {}).get("steps") or []),
-            }
-            if run.model:
-                assistant_meta["model"] = run.model
             assistant = add_message(
                 db,
                 session,
                 role="assistant",
-                content=assistant_content,
-                metadata=assistant_meta,
-                parent_message_id=user_message.id,
+                content=content,
+                metadata={"run_id": str(row.id), "steps": steps, "model": run.model},
+                parent_message_id=run.user_message_id,
             )
-            chat_svc.touch_session(db, session)
-            db.commit()
-            await _publish(
-                run,
+            store.append_event(
+                db,
+                row,
                 "message_completed",
                 {
                     "assistant_message_id": str(assistant.id),
-                    "content": assistant_content,
+                    "content": content,
                 },
             )
-            if title_task is not None:
-                await title_task
+        store.finish(db, session, row, ok=error is None)
 
-        _set_run_state(
-            db,
-            run.session_id,
-            run_status="error" if errored else "completed",
-            active_run_id=None,
-        )
-        await _finish(run, status="error" if errored else "ok")
-    except (Exception, asyncio.CancelledError) as exc:
-        error = exc if isinstance(exc, AgentError) else AgentError()
+
+async def _lease_heartbeat(run: ChatRun, worker: asyncio.Task) -> None:
+    try:
+        while True:
+            await asyncio.sleep(5)
+            await asyncio.to_thread(store.renew, run.run_id, run.owner)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
         logger.warning(
-            "Chat run %s failed: %s (%s)", run.run_id, error.code, type(exc).__name__
+            "Chat run %s lost heartbeat (%s)", run.run_id, type(exc).__name__
         )
-        await _publish(
-            run,
-            "error",
-            {"code": error.code, "detail": error.detail, "run_id": str(run.run_id)},
+        worker.cancel()
+
+
+def _save_title(run: ChatRun, title: str) -> None:
+    with SessionLocal() as db, db.begin():
+        session = store.locked_session(db, run.session_id)
+        row = store.owned_run(db, run.run_id, run.owner)
+        if title and session and not session.title and session.active_run_id == row.id:
+            session.title = title
+            store.append_event(
+                db,
+                row,
+                "session_updated",
+                {
+                    "session_id": str(run.session_id),
+                    "title": title,
+                },
+            )
+
+
+async def _update_title(run: ChatRun, query: str) -> None:
+    try:
+        with llm_model_scope(run.model):
+            title = await asyncio.to_thread(generate_session_title, query)
+        await asyncio.to_thread(_save_title, run, title)
+    except Exception as exc:
+        logger.warning("Chat run %s title failed (%s)", run.run_id, type(exc).__name__)
+
+
+async def _produce(
+    run: ChatRun, query: str, history: list, turn: TurnContext, queue: asyncio.Queue
+) -> None:
+    try:
+        stream = iter_agent_events(
+            query=query,
+            user_id=str(run.user_id),
+            history=history,
+            run_id=str(run.run_id),
+            session_id=str(run.session_id),
+            model=run.model,
+            turn_context=turn,
         )
-        if db is not None:
+        async with aclosing(stream):
+            async for evt in stream:
+                await queue.put(evt)
+    except Exception as exc:
+        await queue.put(exc)
+    else:
+        await queue.put(None)
+
+
+async def _consume(run: ChatRun, query: str, history: list, turn: TurnContext, publish):
+    queue: asyncio.Queue = asyncio.Queue(maxsize=32)
+    producer = asyncio.create_task(_produce(run, query, history, turn, queue))
+    chunks: list[str] = []
+    chunk_chars = 0
+    first_text: float | None = None
+    flush_at = 0.0
+    completion = None
+
+    async def flush():
+        nonlocal chunk_chars
+        if chunks:
+            await publish("message_delta", {"delta": "".join(chunks)})
+            chunks.clear()
+            chunk_chars = 0
+
+    try:
+        while True:
+            if chunks and (chunk_chars >= 2048 or monotonic() >= flush_at):
+                await flush()
             try:
-                db.rollback()
-                _set_run_state(
-                    db, run.session_id, run_status="error", active_run_id=None
+                evt = (
+                    await asyncio.wait_for(queue.get(), max(0, flush_at - monotonic()))
+                    if chunks
+                    else await queue.get()
                 )
-            except Exception as state_error:  # noqa: BLE001
-                logger.warning(
-                    "Could not clear failed chat run %s (%s)",
+            except TimeoutError:
+                await flush()
+                continue
+            if evt is None:
+                break
+            if isinstance(evt, Exception):
+                raise evt
+            name = evt["event"]
+            data = evt.get("data") or {}
+            if name == "message_delta":
+                delta = str(data.get("delta") or "")
+                if not delta:
+                    continue
+                if first_text is None:
+                    await publish(name, {"delta": delta})
+                    first_text = monotonic()
+                else:
+                    if not chunks:
+                        flush_at = monotonic() + 0.1
+                    chunks.append(delta)
+                    chunk_chars += len(delta)
+                continue
+            await flush()
+            if name == "message_completed":
+                completion = data
+            elif name == "error":
+                return None, data, first_text
+            else:
+                await publish(name, data)
+        await flush()
+        return completion, None, first_text
+    finally:
+        if not producer.done():
+            producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+async def _execute_run(run: ChatRun) -> None:
+    started = monotonic()
+    first_text = None
+    title = None
+    heartbeat = asyncio.create_task(_lease_heartbeat(run, asyncio.current_task()))
+
+    async def publish(event, data):
+        await asyncio.to_thread(store.publish, run.run_id, run.owner, event, data)
+
+    try:
+        with budget_scope() as budget:
+            try:
+                async with asyncio.timeout(budget.remaining()):
+                    (
+                        query,
+                        history,
+                        needs_title,
+                        turn,
+                        location_enabled,
+                    ) = await asyncio.to_thread(_run_inputs, run)
+                    ack = run.context_ack.model_dump() if run.context_ack else None
+                    if ack is not None and not location_enabled:
+                        ack.update(location_enabled=False, location=None)
+                    await publish(
+                        "run_started",
+                        {
+                            "run_id": str(run.run_id),
+                            "session_id": str(run.session_id),
+                            "user_message_id": str(run.user_message_id),
+                            "chat_context": {
+                                "timezone": turn.timezone,
+                                "location_enabled": location_enabled,
+                                "location": turn.location,
+                            },
+                            **({"context_ack": ack} if ack is not None else {}),
+                            **(
+                                {"browser_context_id": run.browser_context_id}
+                                if run.browser_context_id
+                                else {}
+                            ),
+                        },
+                    )
+                    if needs_title:
+                        title = asyncio.create_task(_update_title(run, query))
+                    completion, error, first_text = await _consume(
+                        run, query, history, turn, publish
+                    )
+                    if error is None and title is not None:
+                        # Remaining title work must not delay a successful answer.
+                        await asyncio.wait({title}, timeout=0.35)
+            except TimeoutError:
+                raise RunTimeout() from None
+            finally:
+                logger.info(
+                    "Agent run %s model_calls=%s tool_calls=%s "
+                    "ttft_ms=%s elapsed_ms=%s",
                     run.run_id,
-                    type(state_error).__name__,
+                    budget.model_calls,
+                    budget.tool_calls,
+                    round(1000 * (first_text - started)) if first_text else None,
+                    round(1000 * (monotonic() - started)),
                 )
-        if not run.finished:
-            await _finish(run, status="error")
+        if error is not None:
+            await asyncio.to_thread(_complete, run, error=error)
+        else:
+            content = str((completion or {}).get("content") or "")
+            if not content.strip():
+                raise EmptyAnswerError()
+            await asyncio.to_thread(
+                _complete,
+                run,
+                content=content,
+                steps=(completion or {}).get("steps") or [],
+            )
+    except store.LeaseLost:
+        pass  # The new owner or recovery transaction owns terminal SSE events.
+    except (Exception, asyncio.CancelledError) as exc:
+        logger.warning("Chat run %s ended with %s", run.run_id, type(exc).__name__)
+        error = exc if isinstance(exc, AgentError) else AgentError()
+        try:
+            await asyncio.to_thread(
+                _complete, run, error={"code": error.code, "detail": error.detail}
+            )
+        except store.LeaseLost:
+            pass
         if isinstance(exc, asyncio.CancelledError):
             raise
     finally:
-        if title_task is not None and not title_task.done():
-            title_task.cancel()
-            await asyncio.gather(title_task, return_exceptions=True)
-        if db is not None:
-            db.close()
-        asyncio.create_task(_cleanup_later(str(run.run_id)))
-
-
-async def start_chat_run(
-    *,
-    user_id: uuid.UUID,
-    session_id: uuid.UUID,
-    user_message_id: uuid.UUID,
-    model: str | None = None,
-) -> uuid.UUID:
-    """Bắt đầu agent run nền. Raise ConflictError nếu session đang chạy."""
-    db = SessionLocal()
-    try:
-        session = db.scalar(
-            select(ChatSession).where(
-                ChatSession.id == session_id,
-                ChatSession.user_id == user_id,
-            )
-        )
-        if session is None:
-            raise NotFoundError("Chat session not found")
-        ensure_session_idle(db, session)
-
-        run_id = uuid.uuid4()
-        run = ChatRun(
-            run_id=run_id,
-            session_id=session_id,
-            user_id=user_id,
-            user_message_id=user_message_id,
-            model=(model or "").strip() or None,
-        )
-        _runs[str(run_id)] = run
-        _set_run_state(
-            db,
-            session_id,
-            run_status="running",
-            active_run_id=run_id,
-        )
-    finally:
-        db.close()
-
-    run.task = asyncio.create_task(_execute_run(run))
-    return run.run_id
+        pending = [task for task in (heartbeat, title) if task is not None]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def iter_run_events(
-    run_id: uuid.UUID | str,
-) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """Replay history rồi theo live events đến khi run xong."""
-    run = get_run(run_id)
-    if run is None:
-        raise NotFoundError("Run not found")
-
-    queue: asyncio.Queue = asyncio.Queue()
-    async with run.lock:
-        snapshot = list(run.history)
-        live = not run.finished
-        if live:
-            run.subscribers.append(queue)
-
-    try:
-        for event, data in snapshot:
-            yield event, data
-        if not live:
+    run_id: UUID, after: int = 0
+) -> AsyncIterator[tuple[int, str, dict]]:
+    while True:
+        reply = await asyncio.to_thread(store.replay, run_id, after)
+        if reply is None:
+            raise NotFoundError("Run not found")
+        status, events = reply
+        if not events and status != "running":
             return
-        while True:
-            item = await queue.get()
-            if item is _SENTINEL:
-                break
-            event, data = item
-            yield event, data
-    finally:
-        async with run.lock:
-            if queue in run.subscribers:
-                run.subscribers.remove(queue)
+        for sequence, name, data in events:
+            yield sequence, name, data
+            after = sequence
+            if name == "done":
+                return
+        if len(events) < store.REPLAY_BATCH:
+            await asyncio.sleep(0.15)
+
+
+async def maintain_runs() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(store.maintain)
+        except Exception as exc:
+            logger.warning("SSE maintenance failed (%s)", type(exc).__name__)
+        await asyncio.sleep(5)

@@ -8,6 +8,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from tavily import TavilyClient
 
+from agent.nodes.util.run_budget import call_timeout
 from agent.tools.search.client import (
     DEFAULT_SEARCH_MAX_RESULTS_CAP,
     compact_tavily_search_payload,
@@ -55,6 +56,7 @@ def tavily_search(
         client = TavilyClient(api_key=require_api_key())
         raw: dict[str, Any] = client.search(
             query=query.strip(),
+            timeout=call_timeout("tool"),
             max_results=capped,
             search_depth=search_depth,
             include_answer=include_answer,

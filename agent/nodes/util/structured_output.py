@@ -8,6 +8,7 @@ from openai import APIError
 from pydantic import ValidationError
 
 from agent.errors import ModelOutputError, ModelProviderError
+from agent.nodes.util.run_budget import charge_model
 
 T = TypeVar("T")
 
@@ -15,10 +16,10 @@ T = TypeVar("T")
 def invoke_structured(
     runnable: Any, messages: list[dict[str, str]], parse: Callable[[Any], T]
 ) -> T:
+    charge_model()
     try:
         result = runnable.invoke(messages)
     except APIError as exc:
-        # SDK thực hiện retry cho lỗi HTTP tạm thời trong lần invoke này.
         raise ModelProviderError() from exc
     except (OutputParserException, ValidationError) as exc:
         raise ModelOutputError() from exc

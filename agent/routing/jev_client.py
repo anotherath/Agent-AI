@@ -8,6 +8,8 @@ from typing import Mapping
 
 from dotenv import load_dotenv
 
+from agent.nodes.util.run_budget import call_timeout, charge_model
+
 load_dotenv()
 
 
@@ -39,10 +41,13 @@ def classify_choice(
     if not jev_available():
         return None
 
-    from typesafe_sdk import Choice, TypeSafeClient
+    from typesafe_sdk import Choice, RetryPolicy, TypeSafeClient
 
+    charge_model()
     try:
-        with TypeSafeClient() as client:
+        with TypeSafeClient(
+            timeout=call_timeout("model"), retry=RetryPolicy(max_retries=0)
+        ) as client:
             response = client.system_one(
                 state=state,
                 questions={
@@ -53,9 +58,7 @@ def classify_choice(
                 },
             )
         answer = response.choices[question_id]
-        probs = {
-            str(k): float(v) for k, v in (answer.probabilities or {}).items()
-        }
+        probs = {str(k): float(v) for k, v in (answer.probabilities or {}).items()}
         return JevChoiceResult(
             choice=str(answer.choice),
             confidence=float(answer.confidence),

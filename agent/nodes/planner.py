@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field, create_model
 
 from agent.errors import ModelOutputError
 from agent.models import get_chat_model
+from agent.nodes.util.prompt_context import evidence
+from agent.nodes.util.run_budget import BudgetExhausted, plan_limit
 from agent.nodes.util.structured_output import invoke_structured
 from agent.prompts.planner import PLANNER_SYSTEM, PLANNER_USER
 from agent.state import AgentState, PlanStep
@@ -17,6 +19,7 @@ from agent.tools.registry import (
     tool_catalog_text,
     tool_result_paths_text,
 )
+from agent.turn_context import turn_context_hint
 
 
 class PlanOutput(BaseModel):
@@ -45,11 +48,11 @@ def _plan_output_schema() -> type[BaseModel]:
 
 def _parse_steps(result: Any) -> list[PlanStep]:
     if isinstance(result, PlanOutput):
-        return list(result.steps)
+        return list(result.steps)[: plan_limit()]
     if isinstance(result, BaseModel):
         data = result.model_dump()
-        return PlanOutput.model_validate(data).steps
-    return PlanOutput.model_validate(result).steps
+        return PlanOutput.model_validate(data).steps[: plan_limit()]
+    return PlanOutput.model_validate(result).steps[: plan_limit()]
 
 
 def _steps_need_rematch(steps: list[PlanStep]) -> bool:
@@ -75,14 +78,17 @@ def planner_node(state: AgentState) -> dict[str, Any]:
 
     schema = _plan_output_schema()
     llm = get_chat_model().with_structured_output(schema)
-    system = PLANNER_SYSTEM.format(
-        tool_catalog=tool_catalog_text(),
-        tool_result_paths=tool_result_paths_text(),
+    system = (
+        PLANNER_SYSTEM.format(
+            tool_catalog=tool_catalog_text(),
+            tool_result_paths=tool_result_paths_text(),
+        )
+        + turn_context_hint()
     )
     user = PLANNER_USER.format(
         query=query,
         route_hint=route_hint or "(không)",
-        tool_results=state.get("tool_results") or [],
+        tool_results=evidence(state.get("tool_results") or []),
     )
     allowed = ", ".join(known_tool_names_sorted()) or "(không có)"
 
@@ -92,6 +98,10 @@ def planner_node(state: AgentState) -> dict[str, Any]:
     ]
     try:
         steps = sanitize_plan_steps(invoke_structured(llm, chat, _parse_steps))
+    except BudgetExhausted:
+        if not state.get("tool_results"):
+            raise
+        steps = []
     except ModelOutputError:
         steps = None
 
@@ -107,6 +117,10 @@ def planner_node(state: AgentState) -> dict[str, Any]:
         ]
         try:
             steps = sanitize_plan_steps(invoke_structured(llm, corrected, _parse_steps))
+        except BudgetExhausted:
+            if not state.get("tool_results"):
+                raise
+            steps = []
         except ModelOutputError:
             if steps is None:
                 raise

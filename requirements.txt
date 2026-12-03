@@ -31,3 +31,5 @@ pydantic-settings==2.7.0          # Quản lý cấu hình từ biến môi trư
 # ===== Dev / Lint =====
 ruff==0.17.4                      # Lint + format Python
 pytest==8.3.4                     # Chạy unit/integration tests
+
+maxminddb==3.3.0                  # Tra DB-IP City Lite MMDB cục bộ
