@@ -1,80 +1,25 @@
-# Nodes & edges
+# Nodes và cạnh LangGraph
 
-Hub: [`agent-architecture.md`](./agent-architecture.md) · State: [`state.md`](./state.md)
+[Kiến trúc agent](./agent-architecture.md) · [State](./state.md) · [Graph](../../../agent/graph.py)
 
-## Mục đích
+| Node | Đầu vào chính | Đầu ra và bước kế |
+|---|---|---|
+| `orchestrator` | `query`, lịch sử gần nhất, catalog tool, snapshot và ngưỡng confidence | Ghi `route`. `direct` → `generate`, `single_tool` → `tool_select`, `multi_plan` → `planner`. Với một số câu hỏi cục bộ, node có thể trả sẵn `answer` hoặc `tool_pick`. |
+| `tool_select` | `route` hoặc `review`, câu hỏi, lịch sử và lỗi lần trước khi chọn lại | Kiểm tra gợi ý tool/args hợp lệ hoặc dùng model chat để chọn. Ghi `tool_pick`, rồi sang `tool_execution`. |
+| `tool_execution` | `tool_pick`, các kết quả đã có và số lần chọn lại | Thực thi tool hoặc ghi `no_tool` là bỏ qua. Thêm bản ghi vào `tool_results`. |
+| `planner` | Câu hỏi, gợi ý định tuyến, catalog và bằng chứng từ các bước đã chạy | Ghi `plan` có schema và giới hạn số bước, rồi sang `plan_execution`. |
+| `plan_execution` | `plan`, lịch sử và `tool_results` | Resolve và gọi tool tuần tự, giữ kết quả các bước độc lập, rồi sang `gather_review`. |
+| `gather_review` | Câu hỏi, bằng chứng tool, ngưỡng confidence và số vòng đã dùng | Ghi `review`. Chọn `generate`, `tool_select` hoặc `planner`. Khi hết vòng review, chuyển sang `generate`. |
+| `generate` | Câu hỏi, lịch sử, snapshot và bằng chứng tool | Giữ câu trả lời đã có từ quy tắc ngữ cảnh hoặc stream model chat. Ghi `answer`, rồi kết thúc graph. |
 
-Mô tả từng node graph: trách nhiệm, đọc/ghi state, cạnh đi tiếp. Không chứa logic vendor (Jev SDK, vector DB) — chỉ gọi port.
+## Cạnh sau khi thực thi một tool
 
-## Làm / không làm
+- Tool lỗi và còn lượt chọn lại → `tool_select`. Model nhận tên tool, args, mã lỗi và phần chi tiết được giới hạn độ dài.
+- Hết lượt chọn lại, hoặc lần chọn lại trả `no_tool` → `generate` với các kết quả hiện có.
+- Tool thành công → `generate` ở nhánh ban đầu, hoặc `gather_review` nếu đây là tool bổ sung do review yêu cầu.
 
-| Làm | Không làm |
-|---|---|
-| Một việc rõ / node | Auth, upload PDF, HTTP |
-| Ghi field state đã định | Gọi LLM generate ngoài node `generate` |
-| Conditional edge theo `route` / `review` / `guard` | ReAct Thought/Action tự do |
+`TOOL_RESELECT_MAX_RETRIES` đếm số lần chọn lại sau lỗi **thực thi** trong một chuỗi gọi tool. `TOOL_SELECT_MAX_RETRIES` áp dụng khi model chọn tên tool sai hoặc trả output lỗi. `PLANNER_MAX_RETRIES` áp dụng cho sửa bước trong plan. [Cấu hình](../../../agent/config.py) · [Thực thi tool](../../../agent/nodes/tool_execution.py) · [Chọn tool](../../../agent/nodes/util/tool_pick.py)
 
-## Bảng nodes
+## Giới hạn thực thi
 
-| Node | Việc | Đọc chính | Ghi chính | Đi tiếp |
-|---|---|---|---|---|
-| `input_guard` | Port check query → `GuardDecision`; refuse thì ghi template | `query` | `guard`, `answer` (nếu refuse) | allow → orchestrator; refuse → END |
-| `orchestrator` | Jev→LLM → `RouteDecision` | `query`, `messages` | `route` | theo `route.*` |
-| `retrieve` | Port RAG lấy candidates | `query`, `user_id`, `retrieve_k` | `documents_candidates` | `rerank` |
-| `rerank` | Port RAG xếp lại / cắt top-n | `query`, `documents_candidates`, `rerank_top_n` | `documents` | `generate` |
-| `single_tool` | Gọi 1 tool registry | `route` / `review`, tools | `tool_results` | `generate` (hoặc review nếu từ gather) |
-| `multi_plan` | LLM lập `plan[]` chi tiết | `query`, `route`, tools schema | `plan` | `execute_plan` |
-| `execute_plan` | Chạy tuần tự + resolve `$stepN` | `plan`, `tool_results` | `tool_results`, `step_index` | `gather_review` |
-| `gather_review` | Jev→LLM → `ReviewDecision` | `query`, `tool_results`, `review_count` | `review`, `review_count` | theo `review.next` |
-| `generate` | LLM → `answer` | `query`, `documents`, `tool_results` | `answer` | `output_guard` |
-| `output_guard` | Port check answer → có thể sửa `answer` | `answer`, `guard` | `answer`, `guard` | END |
-
-Chi tiết routing: [`routing-jev.md`](./routing-jev.md) · Plan: [`plan-execute.md`](./plan-execute.md) · RAG ports: [`generate-and-rag-ports.md`](./generate-and-rag-ports.md) · Guard: [`guardrails.md`](./guardrails.md).
-
-## Edges (tóm tắt)
-
-```text
-START → input_guard
-input_guard → orchestrator       # allow
-input_guard → END                # refuse (answer = template)
-
-orchestrator → generate          # direct (có thể coi direct = generate luôn)
-orchestrator → retrieve → rerank → generate
-orchestrator → single_tool → generate
-orchestrator → multi_plan → execute_plan → gather_review
-
-gather_review → generate
-gather_review → single_tool → … → gather_review | generate
-gather_review → multi_plan → execute_plan → gather_review
-
-generate → output_guard → END
-
-(*) hết max_review_loops → generate (code ép, không gọi Jev)
-```
-
-Diagram đầy đủ: hub [`agent-architecture.md`](./agent-architecture.md).
-
-## File dự kiến
-
-```text
-agent/nodes/
-├── input_guard.py
-├── orchestrator.py
-├── retrieve.py
-├── rerank.py
-├── single_tool.py
-├── multi_plan.py
-├── execute_plan.py
-├── gather_review.py
-├── generate.py
-└── output_guard.py
-```
-
-`graph.py` compile nodes + conditional edges.
-
-## Khi đổi gì thì đụng đâu
-
-- Thêm nhánh route → `nodes` + `graph` + `RouteDecision` + routing rubric  
-- Đổi hành vi review → `gather_review` + `ReviewDecision` + budget trong graph  
-- Đổi retrieve/rerank internals → `rag/` (node chỉ giữ port call)  
-- Đổi rule input/output → `agent/guardrails/` (node chỉ gọi port)
+`MAX_REVIEW_LOOPS` mặc định `2`. `AGENT_MAX_PLAN_STEPS` mặc định `6` cho mỗi plan. Giới hạn superstep LangGraph được tính từ số vòng review và số lần chọn lại để graph có đủ bước thực thi cấu hình đó. Timeout toàn lượt mặc định `90` giây. [Graph](../../../agent/graph.py) · [Timeout](../../../agent/nodes/util/run_budget.py)

@@ -34,3 +34,13 @@ Recent messages (được sắp xếp từ cũ đến mới, có thể trống):
 Query:
 {query}
 """
+
+TOOL_RESELECT_USER = """\
+
+Lần thực thi tool trước gặp lỗi. Dựa vào tên tool, tham số và mã lỗi để sửa
+tham số hoặc chọn tool khác. Với lỗi tạm thời, có thể thử lại cùng lời gọi.
+Chọn no_tool nếu danh sách hiện tại không có cách xử lý phù hợp.
+
+Dữ liệu lần thực thi lỗi:
+{failed_tool}
+"""

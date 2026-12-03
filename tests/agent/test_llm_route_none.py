@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import httpx
@@ -9,7 +10,9 @@ import pytest
 from openai import APIConnectionError
 
 from agent.errors import ModelOutputError, ModelProviderError
+from agent.models import llm_model_scope
 from agent.nodes.planner import planner_node
+from agent.routing import decide_review, decide_route
 from agent.routing.llm_fallback import llm_review, llm_route
 from agent.state import RouteDecision, initial_state
 
@@ -86,6 +89,52 @@ def test_provider_error_returns_stable_code(node, kwargs):
     invoke.assert_called_once()
     assert error.value.code == "model_provider_error"
     assert "upstream internal detail" not in str(error.value)
+
+
+def test_fallback_llm_ignores_request_chat_model(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_DECISION_MODEL", "google/gemini-decision-1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+
+    def respond(client, request, **kwargs):
+        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+        payload = json.loads(request.content)
+        assert payload["model"] == "openai/gpt-6-luna"
+        schema = payload["tools"][0]["function"]["name"]
+        result = (
+            {"route": "direct"} if schema == "RouteDecision" else {"next": "generate"}
+        )
+        message = {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call_decision",
+                    "type": "function",
+                    "function": {"name": schema, "arguments": json.dumps(result)},
+                }
+            ],
+        }
+        return httpx.Response(
+            200,
+            request=request,
+            json={"choices": [{"message": message, "finish_reason": "tool_calls"}]},
+        )
+
+    with (
+        llm_model_scope("openrouter:anthropic/claude-haiku-5.5"),
+        patch("agent.routing.decision.classify_choice", return_value=None) as choice,
+        patch.object(httpx.Client, "send", autospec=True, side_effect=respond) as send,
+    ):
+        assert decide_route(query="hi", tool_catalog="").route == "direct"
+        assert (
+            decide_review(query="hi", tool_results=[], tool_catalog="").next
+            == "generate"
+        )
+        assert choice.call_count == 2
+        assert all(
+            call.kwargs["model"] == "google/gemini-decision-1"
+            for call in choice.call_args_list
+        )
+        assert send.call_count == 2
 
 
 def test_planner_retries_empty_output():

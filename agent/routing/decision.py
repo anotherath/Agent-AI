@@ -1,9 +1,10 @@
-"""Cascade: Jev (nếu conf đủ) → LLM structured fallback."""
+"""Định tuyến và đánh giá kết quả bằng model do backend cấu hình."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from agent.config import get_openrouter_decision_model
 from agent.nodes.util.prompt_context import evidence, recent_history
 from agent.prompts.gather_review import (
     GATHER_REVIEW_CRITERIA,
@@ -13,10 +14,10 @@ from agent.prompts.orchestrator import (
     ORCHESTRATOR_CRITERIA,
     ORCHESTRATOR_INSTRUCTIONS,
 )
-from agent.routing.jev_client import classify_choice
+from agent.routing.decisions_client import classify_choice
 from agent.routing.llm_fallback import llm_review, llm_route
 from agent.state import (
-    DEFAULT_JEV_CONFIDENCE_THRESHOLD,
+    DEFAULT_DECISION_CONFIDENCE_THRESHOLD,
     ReviewDecision,
     ReviewNext,
     RouteDecision,
@@ -33,25 +34,30 @@ def decide_route(
     query: str,
     tool_catalog: str,
     messages: list | None = None,
-    threshold: float = DEFAULT_JEV_CONFIDENCE_THRESHOLD,
+    threshold: float = DEFAULT_DECISION_CONFIDENCE_THRESHOLD,
 ) -> RouteDecision:
     state: dict[str, Any] = {"query": query}
     if messages:
         state["messages"] = recent_history(messages)
 
-    jev = classify_choice(
+    choice = classify_choice(
+        model=get_openrouter_decision_model(),
         state=state,
         question_id="route",
         instructions=ORCHESTRATOR_INSTRUCTIONS.format(tool_catalog=tool_catalog)
         + turn_context_hint(),
         criteria=ORCHESTRATOR_CRITERIA,
     )
-    if jev is not None and jev.confidence >= threshold and jev.choice in _ROUTE_OPTIONS:
+    if (
+        choice is not None
+        and choice.confidence >= threshold
+        and choice.choice in _ROUTE_OPTIONS
+    ):
         return RouteDecision(
-            route=jev.choice,  # type: ignore[arg-type]
-            reason="jev",
-            confidence=jev.confidence,
-            decided_by="jev",
+            route=coerce_route(choice.choice),
+            reason="openrouter_decisions",
+            confidence=choice.confidence,
+            decided_by="decisions",
         )
 
     return llm_route(query=query, tool_catalog=tool_catalog, messages=messages)
@@ -62,13 +68,14 @@ def decide_review(
     query: str,
     tool_results: list,
     tool_catalog: str,
-    threshold: float = DEFAULT_JEV_CONFIDENCE_THRESHOLD,
+    threshold: float = DEFAULT_DECISION_CONFIDENCE_THRESHOLD,
 ) -> ReviewDecision:
     state = {
         "query": query,
         "tool_results": evidence(tool_results),
     }
-    jev = classify_choice(
+    choice = classify_choice(
+        model=get_openrouter_decision_model(),
         state=state,
         question_id="review",
         instructions=GATHER_REVIEW_INSTRUCTIONS.format(tool_catalog=tool_catalog)
@@ -76,15 +83,15 @@ def decide_review(
         criteria=GATHER_REVIEW_CRITERIA,
     )
     if (
-        jev is not None
-        and jev.confidence >= threshold
-        and jev.choice in _REVIEW_OPTIONS
+        choice is not None
+        and choice.confidence >= threshold
+        and choice.choice in _REVIEW_OPTIONS
     ):
         return ReviewDecision(
-            next=jev.choice,  # type: ignore[arg-type]
-            reason="jev",
-            confidence=jev.confidence,
-            decided_by="jev",
+            next=coerce_review_next(choice.choice),
+            reason="openrouter_decisions",
+            confidence=choice.confidence,
+            decided_by="decisions",
         )
 
     return llm_review(

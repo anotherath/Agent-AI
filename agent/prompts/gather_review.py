@@ -1,4 +1,4 @@
-"""Rubric gather_review: Jev Choice + LLM fallback."""
+"""Rubric gather_review: Decisions API Choice + LLM fallback."""
 
 from __future__ import annotations
 
@@ -44,7 +44,6 @@ Nhiệm vụ:
 Quy tắc:
 - Bạn không được chọn tool ở đây.
 - Không được trả lời câu hỏi của user.
-- Bạn là llm nên bạn không biết được thời gian thực hiện tại nên bạn cần xem thời gian hiện tại từ tool khi người dùng yêu cầu câu hỏi liên quan đến thời gian hiện tại.
 - Bạn là llm nên bạn không biết được các thông tin hiện tại trên internet nên bạn cần tìm kiếm thông tin trên internet từ tool khi người dùng yêu cầu câu hỏi liên quan đến thông tin hiện tại ở thế giới thực.
 - Bạn là llm và bạn có thể đưa ra câu trả lòi không chính xác về toán học nên bạn cần sử dụng các tool tính toán khi người dùng yêu cầu câu hỏi liên quan đến toán học bạn cần sử dụng tool tính toán để đưa ra câu trả lời chính xác.
 

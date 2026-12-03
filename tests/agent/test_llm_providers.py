@@ -43,6 +43,7 @@ providers:
         models:
           - id: m1
             label: Beta One
+            reasoning_effort: "none"
 """,
         encoding="utf-8",
     )
@@ -61,10 +62,12 @@ providers:
     assert resolved.base_url == "https://b.example/v1"
     assert resolved.api_key == "sk-b"
     assert resolved.provider_label == "Beta"
+    assert resolved.reasoning_effort == "none"
 
     defaulted = lp.resolve_model(None)
     assert defaulted.catalog_id == "a:m1"
     assert defaulted.api_key == "sk-a"
+    assert defaulted.reasoning_effort is None
 
     with pytest.raises(UnknownModelError):
         lp.resolve_model("a:unknown")

@@ -1,10 +1,13 @@
-"""LLM structured fallback cho route / review (cùng schema Pydantic)."""
+"""LLM dự phòng với structured output cho route và review."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from langchain_openai import ChatOpenAI
+
 from agent.errors import ModelOutputError
+from agent.llm_providers import default_model_id, is_model_available, list_public_models
 from agent.models import get_chat_model
 from agent.nodes.util.prompt_context import evidence, recent_history
 from agent.nodes.util.structured_output import invoke_structured
@@ -16,6 +19,23 @@ from agent.prompts.orchestrator import ORCHESTRATOR_LLM_SYSTEM
 from agent.state import ReviewDecision, RouteDecision
 from agent.tools.registry import sanitize_review_decision
 from agent.turn_context import turn_context_hint
+
+
+def _fallback_chat_model() -> ChatOpenAI:
+    default = default_model_id()
+    available = [
+        entry for entry in list_public_models() if is_model_available(entry.id)
+    ]
+    model = next(
+        (entry.id for entry in available if entry.provider == "openrouter"), None
+    )
+    if model is None:
+        model = (
+            default
+            if is_model_available(default)
+            else next((entry.id for entry in available), default)
+        )
+    return get_chat_model(model=model)
 
 
 def _coerce_route(result: Any) -> RouteDecision:
@@ -48,7 +68,7 @@ def llm_route(
     tool_catalog: str,
     messages: list | None = None,
 ) -> RouteDecision:
-    llm = get_chat_model().with_structured_output(RouteDecision)
+    llm = _fallback_chat_model().with_structured_output(RouteDecision)
     system = (
         ORCHESTRATOR_LLM_SYSTEM.format(tool_catalog=tool_catalog) + turn_context_hint()
     )
@@ -85,7 +105,7 @@ def llm_review(
     tool_results: list,
     tool_catalog: str,
 ) -> ReviewDecision:
-    llm = get_chat_model().with_structured_output(ReviewDecision)
+    llm = _fallback_chat_model().with_structured_output(ReviewDecision)
     system = (
         GATHER_REVIEW_LLM_SYSTEM.format(tool_catalog=tool_catalog) + turn_context_hint()
     )

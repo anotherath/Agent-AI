@@ -47,6 +47,7 @@ class ResolvedModel:
     label: str
     base_url: str | None
     api_key: str
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class _ModelEntry:
     api_key_env: str
     upstream_model: str
     label: str
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +166,7 @@ def _load_yaml_catalog(path: Path) -> _Catalog:
                     api_key_env=api_key_env,
                     upstream_model=mid,
                     label=label,
+                    reasoning_effort=_optional_str(m, "reasoning_effort"),
                 )
                 public_rows.append(
                     (
@@ -294,6 +297,7 @@ def resolve_model(catalog_id: str | None = None) -> ResolvedModel:
         label=entry.label,
         base_url=entry.base_url,
         api_key=api_key,
+        reasoning_effort=entry.reasoning_effort,
     )
 
 

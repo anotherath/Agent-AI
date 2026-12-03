@@ -12,10 +12,10 @@ khi chưa có YAML.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
-from typing import Iterator
 
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
@@ -124,6 +124,7 @@ def _cached_chat_model(
     max_tokens: int,
     top_p: float | None,
     top_k: int | None,
+    reasoning_effort: str | None,
     timeout: float,
 ) -> ChatOpenAI:
     kwargs: dict = {
@@ -140,6 +141,8 @@ def _cached_chat_model(
         kwargs["top_p"] = top_p
     if top_k is not None:
         kwargs["model_kwargs"] = {"top_k": top_k}
+    if reasoning_effort is not None:
+        kwargs["reasoning_effort"] = reasoning_effort
     # catalog_id / credential_id chỉ để phân biệt cache key.
     _ = (catalog_id, credential_id)
     return ChatOpenAI(**kwargs)
@@ -173,6 +176,7 @@ def get_chat_model(
         ),
         top_p=_optional_float("OPENAI_TOP_P", top_p),
         top_k=_optional_int("OPENAI_TOP_K", top_k),
+        reasoning_effort=resolved.reasoning_effort,
         timeout=call_timeout("model"),
     )
 

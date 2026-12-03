@@ -7,7 +7,6 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from agent.nodes.util.prompt_context import recent_history
-from agent.nodes.util.run_budget import BudgetExhausted
 from agent.nodes.util.tool_pick import pick_single_tool
 from agent.state import AgentState, ToolPick
 from agent.tools.registry import (
@@ -21,9 +20,17 @@ from agent.tools.registry import (
 
 def tool_select_node(state: AgentState) -> dict[str, Any]:
     """Chọn tool cho nhánh single_tool; ghi tool_pick vào state."""
+    query = state.get("query") or ""
+    if state.get("tool_reselect_count", 0):
+        picked = pick_single_tool(
+            query,
+            recent_history(state.get("messages")),
+            failed_tool=state["tool_results"][-1],
+        )
+        return {"tool_pick": picked}
+
     if state.get("route") and state["route"].decided_by == "context":
         return {"tool_pick": state["tool_pick"]}
-    query = state.get("query") or ""
     review = state.get("review")
 
     route = state.get("route")
@@ -71,12 +78,7 @@ def tool_select_node(state: AgentState) -> dict[str, Any]:
             )
         }
 
-    try:
-        picked = pick_single_tool(query, recent_history(state.get("messages")))
-    except BudgetExhausted:
-        if not state.get("tool_results"):
-            raise
-        picked = ToolPick(tool_name=NO_TOOL_NAME, reason="run_budget_exhausted")
+    picked = pick_single_tool(query, recent_history(state.get("messages")))
     return {"tool_pick": picked}
 
 

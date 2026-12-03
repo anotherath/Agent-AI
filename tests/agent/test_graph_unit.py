@@ -1,8 +1,11 @@
-"""Unit tests graph wiring + cascade routing (mock Jev/LLM)."""
+"""Unit tests graph wiring + cascade routing (mock Decisions API/LLM)."""
 
 from __future__ import annotations
 
 from unittest.mock import patch
+
+import httpx
+import pytest
 
 from agent.graph import build_graph, clear_graph_cache
 from agent.state import RouteDecision, initial_state
@@ -90,37 +93,75 @@ def test_gather_review_budget_forces_generate():
     assert "max_review_loops" in out["review"].reason
 
 
-def test_decide_route_jev_high_conf():
-    from agent.routing.decision import decide_route
-    from agent.routing.jev_client import JevChoiceResult
+@pytest.mark.parametrize(
+    "question_id, choice", [("route", "direct"), ("review", "generate")]
+)
+def test_openrouter_decision_high_conf(monkeypatch, question_id, choice):
+    from agent.nodes.util.run_budget import budget_scope
+    from agent.routing.decision import decide_review, decide_route
 
-    jev = JevChoiceResult(
-        choice="direct",
-        confidence=0.95,
-        probabilities={"direct": 0.95, "single_tool": 0.03, "multi_plan": 0.02},
-    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    monkeypatch.setenv("OPENROUTER_DECISION_MODEL", "google/gemini-decision-1")
+
+    def respond(url, *, headers, json, timeout):
+        assert url == "https://openrouter.ai/api/alpha/decisions"
+        assert headers["Authorization"] == "Bearer test-openrouter"
+        assert json["model"] == "google/gemini-decision-1"
+        assert json["state"]["query"] == "hi"
+        question = json["questions"][question_id]
+        assert question["type"] == "choice"
+        assert question["instructions"]
+        assert choice in question["criteria"]
+        assert timeout > 0
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "answers": {
+                    question_id: {
+                        "type": "choice",
+                        "choice": choice,
+                        "confidence": 0.95,
+                        "probabilities": {
+                            option: float(option == choice)
+                            for option in question["criteria"]
+                        },
+                    }
+                }
+            },
+        )
+
     with (
-        patch("agent.routing.decision.classify_choice", return_value=jev),
-        patch("agent.routing.decision.llm_route") as llm,
+        patch("agent.routing.decisions_client.httpx.post", side_effect=respond) as post,
+        patch(f"agent.routing.decision.llm_{question_id}") as llm,
+        budget_scope() as budget,
     ):
-        decision = decide_route(query="hi", tool_catalog="- time_now: now")
+        if question_id == "route":
+            decision = decide_route(query="hi", tool_catalog="- time_now: now")
+            assert decision.route == choice
+        else:
+            decision = decide_review(query="hi", tool_results=[], tool_catalog="")
+            assert decision.next == choice
         llm.assert_not_called()
-    assert decision.route == "direct"
-    assert decision.decided_by == "jev"
+        post.assert_called_once()
+        assert budget.model_calls == 1
+    assert decision.decided_by == "decisions"
+    assert decision.confidence == 0.95
 
 
-def test_decide_route_low_conf_falls_back_llm():
+def test_decide_route_low_conf_falls_back_llm(monkeypatch):
     from agent.routing.decision import decide_route
-    from agent.routing.jev_client import JevChoiceResult
+    from agent.routing.decisions_client import ChoiceResult
 
-    jev = JevChoiceResult(
+    monkeypatch.setenv("OPENROUTER_DECISION_MODEL", "google/gemini-decision-1")
+    choice = ChoiceResult(
         choice="direct",
         confidence=0.2,
         probabilities={"direct": 0.4, "single_tool": 0.3, "multi_plan": 0.3},
     )
     fallback = RouteDecision(route="single_tool", decided_by="llm")
     with (
-        patch("agent.routing.decision.classify_choice", return_value=jev),
+        patch("agent.routing.decision.classify_choice", return_value=choice),
         patch("agent.routing.decision.llm_route", return_value=fallback) as llm,
     ):
         decision = decide_route(query="mấy giờ", tool_catalog="- time_now: now")
@@ -134,29 +175,85 @@ def test_knobs_from_env(monkeypatch):
     from agent.state import initial_state
 
     monkeypatch.setenv("MAX_REVIEW_LOOPS", "3")
-    monkeypatch.setenv("JEV_CONFIDENCE_THRESHOLD", "0.8")
+    monkeypatch.setenv("OPENROUTER_DECISION_CONFIDENCE_THRESHOLD", "0.8")
     assert config.get_max_review_loops() == 3
-    assert config.get_jev_confidence_threshold() == 0.8
+    assert config.get_decision_confidence_threshold() == 0.8
     state = initial_state("hi")
     assert state["max_review_loops"] == 3
-    assert state["jev_confidence_threshold"] == 0.8
+    assert state["decision_confidence_threshold"] == 0.8
 
 
-def test_no_typesafe_key_falls_back_llm(monkeypatch):
-    from agent.routing import jev_client
+@pytest.mark.parametrize("raw, expected", [("", 0.65), ("0", 0), ("1", 1)])
+def test_confidence_threshold_accepts_range_and_default(monkeypatch, raw, expected):
+    monkeypatch.setenv("OPENROUTER_DECISION_CONFIDENCE_THRESHOLD", raw)
+    assert initial_state("hi")["decision_confidence_threshold"] == expected
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "-0.01", "1.2", "invalid"])
+def test_invalid_confidence_threshold_stops_before_routing(monkeypatch, raw):
+    from agent.errors import InvalidDecisionConfidenceThresholdError
+    from agent.graph import run_agent
+
+    monkeypatch.setenv("OPENROUTER_DECISION_CONFIDENCE_THRESHOLD", raw)
+    with patch("agent.nodes.orchestrator.decide_route") as route:
+        with pytest.raises(InvalidDecisionConfidenceThresholdError):
+            run_agent("hi")
+        route.assert_not_called()
+
+
+def test_invalid_confidence_threshold_override():
+    from agent.errors import InvalidDecisionConfidenceThresholdError
+
+    with pytest.raises(InvalidDecisionConfidenceThresholdError):
+        initial_state("hi", decision_confidence_threshold=float("nan"))
+
+
+@pytest.mark.parametrize("missing", ["OPENROUTER_DECISION_MODEL", "OPENROUTER_API_KEY"])
+def test_missing_decision_config_stops_before_fallback(monkeypatch, missing):
+    from agent.errors import DecisionModelConfigurationError
+    from agent.llm_providers import MissingModelCredentialError
     from agent.routing.decision import decide_route
 
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
-    assert jev_client.jev_available() is False
-    assert jev_client.classify_choice(
-        state={"query": "hi"},
-        question_id="route",
-        instructions="x",
-        criteria={"direct": "a"},
-    ) is None
+    monkeypatch.setenv("OPENROUTER_DECISION_MODEL", "google/gemini-decision-1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    monkeypatch.delenv(missing)
+    error = (
+        DecisionModelConfigurationError
+        if missing == "OPENROUTER_DECISION_MODEL"
+        else MissingModelCredentialError
+    )
 
+    with (
+        patch("agent.routing.decisions_client.httpx.post") as post,
+        patch("agent.routing.decision.llm_route") as llm,
+    ):
+        with pytest.raises(error):
+            decide_route(query="hi", tool_catalog="")
+        post.assert_not_called()
+        llm.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_openrouter_invalid_response_falls_back_llm(monkeypatch, status):
+    from agent.routing.decision import decide_route
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    monkeypatch.setenv("OPENROUTER_DECISION_MODEL", "perplexity/pplx-decider-v1.3:free")
     fallback = RouteDecision(route="direct", decided_by="llm")
-    with patch("agent.routing.decision.llm_route", return_value=fallback) as llm:
-        decision = decide_route(query="hi", tool_catalog="- time_now: now")
+    response = httpx.Response(
+        status,
+        request=httpx.Request("POST", "https://openrouter.ai/api/alpha/decisions"),
+        json={"answers": {}},
+    )
+    with (
+        patch(
+            "agent.routing.decisions_client.httpx.post", return_value=response
+        ) as post,
+        patch("agent.routing.decision.llm_route", return_value=fallback) as llm,
+    ):
+        assert decide_route(query="hi", tool_catalog="") == fallback
+        assert (
+            post.call_args.kwargs["json"]["model"]
+            == "perplexity/pplx-decider-v1.3:free"
+        )
         llm.assert_called_once()
-    assert decision.decided_by == "llm"

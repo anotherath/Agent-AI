@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, create_model
 from agent.errors import ModelOutputError
 from agent.models import get_chat_model
 from agent.nodes.util.prompt_context import evidence
-from agent.nodes.util.run_budget import BudgetExhausted, plan_limit
+from agent.nodes.util.run_budget import plan_limit
 from agent.nodes.util.structured_output import invoke_structured
 from agent.prompts.planner import PLANNER_SYSTEM, PLANNER_USER
 from agent.state import AgentState, PlanStep
@@ -98,10 +98,6 @@ def planner_node(state: AgentState) -> dict[str, Any]:
     ]
     try:
         steps = sanitize_plan_steps(invoke_structured(llm, chat, _parse_steps))
-    except BudgetExhausted:
-        if not state.get("tool_results"):
-            raise
-        steps = []
     except ModelOutputError:
         steps = None
 
@@ -117,10 +113,6 @@ def planner_node(state: AgentState) -> dict[str, Any]:
         ]
         try:
             steps = sanitize_plan_steps(invoke_structured(llm, corrected, _parse_steps))
-        except BudgetExhausted:
-            if not state.get("tool_results"):
-                raise
-            steps = []
         except ModelOutputError:
             if steps is None:
                 raise

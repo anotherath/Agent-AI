@@ -11,9 +11,9 @@ from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
 from agent.config import (
-    DEFAULT_JEV_CONFIDENCE_THRESHOLD,
+    DEFAULT_DECISION_CONFIDENCE_THRESHOLD,
     DEFAULT_MAX_REVIEW_LOOPS,
-    get_jev_confidence_threshold,
+    get_decision_confidence_threshold,
     get_max_review_loops,
 )
 
@@ -21,7 +21,7 @@ from agent.config import (
 
 RouteKind = Literal["direct", "single_tool", "multi_plan"]
 ReviewNext = Literal["generate", "single_tool", "multi_plan"]
-DecidedBy = Literal["jev", "llm", "context"]
+DecidedBy = Literal["decisions", "llm", "context"]
 AfterToolNext = Literal["generate", "gather_review"]
 
 
@@ -43,7 +43,7 @@ class RouteDecision(BaseModel):
     reason: str = ""
     tool_name: str | None = None
     tool_args: dict[str, Any] | None = None
-    confidence: float | None = None  # từ Jev; LLM → null
+    confidence: float | None = None  # từ Decisions API; LLM → null
     decided_by: DecidedBy = "llm"
 
 
@@ -105,12 +105,13 @@ class AgentState(TypedDict, total=False):
     # Tools
     tool_pick: ToolPick | None  # tool_select → tool_execution
     tool_results: list[ToolResult]
+    tool_reselect_count: int  # số lần chọn lại của tool đang xử lý
     after_tool_next: AfterToolNext  # tool_execution xong → generate | gather_review
 
     # Budget / threshold
     review_count: int
     max_review_loops: int
-    jev_confidence_threshold: float
+    decision_confidence_threshold: float
 
     # Output
     answer: str
@@ -123,13 +124,13 @@ def initial_state(
     messages: list | None = None,
     model: str | None = None,
     max_review_loops: int | None = None,
-    jev_confidence_threshold: float | None = None,
+    decision_confidence_threshold: float | None = None,
 ) -> AgentState:
     """State mặc định trước START.
 
     model: catalog id (`provider:name`); None → default trong llm_providers.
-    max_review_loops / jev_confidence_threshold: None → đọc từ env
-    (MAX_REVIEW_LOOPS, JEV_CONFIDENCE_THRESHOLD).
+    max_review_loops / decision_confidence_threshold: None → đọc từ env
+    (MAX_REVIEW_LOOPS, OPENROUTER_DECISION_CONFIDENCE_THRESHOLD).
     """
     return {
         "query": query,
@@ -146,15 +147,14 @@ def initial_state(
         "rerank_top_n": 5,
         "tool_pick": None,
         "tool_results": [],
+        "tool_reselect_count": 0,
         "after_tool_next": "generate",
         "review_count": 0,
         "max_review_loops": (
             get_max_review_loops() if max_review_loops is None else max_review_loops
         ),
-        "jev_confidence_threshold": (
-            get_jev_confidence_threshold()
-            if jev_confidence_threshold is None
-            else jev_confidence_threshold
+        "decision_confidence_threshold": get_decision_confidence_threshold(
+            decision_confidence_threshold
         ),
         "answer": "",
     }
@@ -172,6 +172,6 @@ __all__ = [
     "DecidedBy",
     "AfterToolNext",
     "DEFAULT_MAX_REVIEW_LOOPS",
-    "DEFAULT_JEV_CONFIDENCE_THRESHOLD",
+    "DEFAULT_DECISION_CONFIDENCE_THRESHOLD",
     "initial_state",
 ]

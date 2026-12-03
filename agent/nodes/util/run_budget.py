@@ -1,4 +1,4 @@
-"""Giới hạn dùng chung cho toàn bộ lượt chạy."""
+"""Timeout và số liệu sử dụng của lượt chạy."""
 
 import asyncio
 import os
@@ -16,11 +16,6 @@ class RunTimeout(AgentError):
     detail = "Lượt chạy vượt quá thời gian cho phép."
 
 
-class BudgetExhausted(AgentError):
-    code = "run_budget_exhausted"
-    detail = "Lượt chạy đã dùng hết số lần gọi cho phép."
-
-
 def _limit(name: str, default: int, minimum: int = 1) -> int:
     return max(minimum, int(os.getenv(name, str(default))))
 
@@ -34,8 +29,6 @@ class RunBudget:
     deadline: float = field(
         default_factory=lambda: monotonic() + _limit("AGENT_RUN_TIMEOUT", 90)
     )
-    model_limit: int = field(default_factory=lambda: _limit("AGENT_MAX_MODEL_CALLS", 6))
-    tool_limit: int = field(default_factory=lambda: _limit("AGENT_MAX_TOOL_CALLS", 6))
     model_time: int = field(default_factory=lambda: _limit("AGENT_MODEL_TIMEOUT", 30))
     tool_time: int = field(default_factory=lambda: _limit("AGENT_TOOL_TIMEOUT", 12))
     model_calls: int = 0
@@ -45,24 +38,13 @@ class RunBudget:
     def remaining(self) -> float:
         return max(0, self.deadline - monotonic())
 
-    def exhausted(self) -> bool:
-        return (
-            self.model_calls >= self.model_limit - 1
-            or self.tool_calls >= self.tool_limit
-        )
-
-    def charge(self, kind: str, *, final: bool = False) -> None:
+    def charge(self, kind: str) -> None:
         with self.lock:
             if self.remaining() <= 0:
                 raise RunTimeout()
             if kind == "model":
-                call_limit = self.model_limit if final else self.model_limit - 1
-                if self.model_calls >= call_limit:
-                    raise BudgetExhausted()
                 self.model_calls += 1
             else:
-                if self.tool_calls >= self.tool_limit:
-                    raise BudgetExhausted()
                 self.tool_calls += 1
 
 
@@ -79,9 +61,9 @@ def budget_scope():
         active_budget.reset(token)
 
 
-def charge_model(*, final: bool = False) -> None:
+def charge_model() -> None:
     if budget := active_budget.get():
-        budget.charge("model", final=final)
+        budget.charge("model")
 
 
 def charge_tool() -> None:

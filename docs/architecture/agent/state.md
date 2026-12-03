@@ -1,119 +1,35 @@
-# Agent state & contracts
+# Agent state và schema
 
-Hub: [`agent-architecture.md`](./agent-architecture.md) · Routing: [`routing-jev.md`](./routing-jev.md)
+[Kiến trúc agent](./agent-architecture.md) · [Nodes](./nodes.md) · [Khai báo state](../../../agent/state.py)
 
-## Mục đích
+LangGraph hợp nhất các cập nhật của node vào `AgentState` trong mỗi lượt. PostgreSQL lưu hội thoại, context snapshot và sự kiện SSE qua lớp ứng dụng.
 
-Định nghĩa state LangGraph và schema quyết định mà nodes đọc/ghi. Một nguồn sự thật cho contract giữa orchestrator, tools, RAG ports và generate.
+## Trường đang dùng
 
-## Làm / không làm
-
-| Làm | Không làm |
+| Nhóm | Trường |
 |---|---|
-| Khai báo field state + default | Logic HTTP / JWT |
-| Schema `RouteDecision` / `ReviewDecision` / `PlanStep` / `GuardDecision` | Implement retrieve/embed |
-| Giữ typed, serializable | Nhét raw FastAPI request vào state |
+| Đầu vào | `query`, `user_id`, `messages`, `model` (catalog ID của model chat, hoặc `None` cho mặc định) |
+| Phân luồng | `route`, `review`, `plan`, `step_index` |
+| Tool | `tool_pick`, `tool_results`, `tool_reselect_count`, `after_tool_next` |
+| Review | `review_count`, `max_review_loops`, `decision_confidence_threshold` |
+| Kết quả | `answer` |
 
-## AgentState (tối thiểu)
+`tool_reselect_count` theo dõi số lần chọn lại trong chuỗi lỗi của tool đang xử lý. `after_tool_next` giữ đích sau một tool, thường là `generate`, hoặc `gather_review` khi review yêu cầu thêm tool. Khi tool lỗi và còn lượt, cạnh của graph ưu tiên `tool_select`.
 
-```text
-query: str
-user_id: str
-messages: list
+`initial_state()` đọc `MAX_REVIEW_LOOPS` và `OPENROUTER_DECISION_CONFIDENCE_THRESHOLD` nếu lời gọi backend chưa ghi đè. Ngưỡng nhận số hữu hạn từ `0` đến `1`, mặc định `0.65`.
 
-guard: GuardDecision | null   # input_guard / output_guard
+## Schema quyết định và tool
 
-route: RouteDecision | null
-review: ReviewDecision | null
-plan: list[PlanStep]
-step_index: int
-
-documents_candidates: list   # sau retrieve (rộng)
-documents: list              # sau rerank (hẹp → generate)
-retrieve_k: int              # default 20
-rerank_top_n: int            # default 5
-
-tool_results: list           # [{step, tool, args, result, ok}]
-
-review_count: int
-max_review_loops: int        # default 2
-jev_confidence_threshold: float   # default ~0.6–0.7
-
-answer: str
-```
-
-## GuardDecision
-
-Output của `input_guard` / `output_guard`. Chi tiết hành vi: [`guardrails.md`](./guardrails.md).
-
-```text
-allowed: bool
-action: allow | refuse | rewrite | strip
-stage: input | output
-reason: str
-decided_by: rules | moderation | llm
-```
-
-## RouteDecision
-
-Output của `orchestrator` (Jev hoặc LLM fallback).
-
-```text
-route: direct | retrieve | single_tool | multi_plan
-need_retrieve: bool
-tool_name: str | null
-tool_args: dict | null
-plan: list[PlanStep] | null   # plan thô optional; chi tiết ở multi_plan
-reason: str
-confidence: float | null      # từ Jev; null nếu LLM fallback
-decided_by: jev | llm
-```
-
-| `route` | Khi nào |
+| Schema | Trường chính |
 |---|---|
-| `direct` | Chào hỏi / kiến thức sẵn có |
-| `retrieve` | Hỏi PDF / knowledge đã ingest |
-| `single_tool` | Một nguồn (giá, search, calc, giờ…) |
-| `multi_plan` | ≥2 bước có phụ thuộc |
+| `RouteDecision` | `route` là `direct`, `single_tool` hoặc `multi_plan`. Kèm `reason`, `confidence`, `decided_by` và tùy chọn `tool_name`, `tool_args`. |
+| `ReviewDecision` | `next` là `generate`, `single_tool` hoặc `multi_plan`. Kèm `reason`, `confidence`, `decided_by` và tùy chọn `tool_name`, `tool_args`. |
+| `ToolPick` | `tool_name`, `tool_args`, `reason`. `no_tool` biểu thị bỏ qua phép gọi trong nhánh một tool. |
+| `PlanStep` | `tool_name`, `tool_args`, `purpose`. Tham số có thể tham chiếu `$stepN.path`. |
+| `ToolResult` | `step`, `tool`, `args`, `result`, `ok`. Có thể kèm `code` và `skipped`. |
 
-## ReviewDecision
+`decided_by` có các giá trị `decisions`, `llm` và `context`. `confidence` mang giá trị do Decisions API trả về khi quyết định đến từ API.
 
-Output của `gather_review`.
+## Trường dự phòng cho RAG
 
-```text
-next: generate | single_tool | multi_plan
-tool_name: str | null      # gợi ý nếu next=single_tool; null → LLM điền sau
-confidence: float | null
-decided_by: jev | llm
-```
-
-## PlanStep
-
-```text
-tool_name: str
-tool_args: dict          # literal hoặc "$stepN.path"
-purpose: str             # debug / review
-```
-
-Chi tiết resolve: [`plan-execute.md`](./plan-execute.md).
-
-## tool_results entry
-
-```text
-step: int
-tool: str
-args: dict               # đã resolve
-result: any
-ok: bool
-```
-
-## Code dự kiến
-
-`agent/state.py` — TypedDict / Pydantic models dùng chung nodes.
-
-## Khi đổi gì thì đụng đâu
-
-- Thêm field graph → `state.py` + node đọc/ghi + doc này  
-- Đổi schema route/review → `state` + `routing/` + prompts  
-- Đổi schema guard → `state` + `agent/guardrails/` + nodes guard  
-- Đổi shape documents → port RAG + generate (xem [`generate-and-rag-ports.md`](./generate-and-rag-ports.md))
+`documents_candidates`, `documents`, `retrieve_k` và `rerank_top_n` đã được khai báo trong state. Graph chat hiện khởi tạo danh sách tài liệu rỗng; thiết kế retrieve và rerank nằm trong [Generate và RAG](./generate-and-rag-ports.md).

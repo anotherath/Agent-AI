@@ -1,4 +1,4 @@
-"""Routing ports: Jev + LLM fallback."""
+"""Routing ports: OpenRouter Decisions và LLM dự phòng."""
 
 from agent.routing.decision import decide_review, decide_route
 

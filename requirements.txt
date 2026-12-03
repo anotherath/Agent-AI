@@ -7,7 +7,6 @@ langgraph==0.2.60                 # Điều phối luồng xử lý (workflow/ag
 langchain==0.3.14                 # Thư viện cốt lõi (bắt buộc khi dùng LangGraph)
 langchain-openai==0.2.14          # Kết nối với OpenAI
 langchain-community==0.3.14       # Tích hợp bên thứ ba (Qdrant, loader...)
-typesafe-sdk==0.7.5               # Jev / System One classifier (orchestrator, review)
 tavily-python==0.8.5              # Client cho Tavily Search API
 langfuse==5.2.0                   # Observability / tracing (LangGraph CallbackHandler)
 httpx==0.28.1                     # HTTP client
@@ -25,7 +24,7 @@ google-auth==2.37.0               # Verify Google OAuth ID token
 # ===== Config & Validation =====
 python-dotenv==1.0.1              # Đọc file .env
 PyYAML==6.0.2                     # Catalog LLM providers (config/llm_providers.yaml)
-pydantic==2.12.5                  # Validate dữ liệu (TypeSafe SDK cần >=2.12)
+pydantic==2.12.5                  # Validate dữ liệu
 pydantic-settings==2.7.0          # Quản lý cấu hình từ biến môi trường
 
 # ===== Dev / Lint =====

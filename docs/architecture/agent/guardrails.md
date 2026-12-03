@@ -1,33 +1,19 @@
-# Guardrails (input + output)
+# Thiết kế guardrails
 
-Hub: [`agent-architecture.md`](./agent-architecture.md) · Nodes: [`nodes.md`](./nodes.md) · State: [`state.md`](./state.md)
+[Kiến trúc agent](./agent-architecture.md) · [Nodes hiện tại](./nodes.md) · [Luồng SSE](../../product/domain-architecture.md)
 
-## Phạm vi (đã chốt)
+Input guard và output guard là thiết kế mở rộng. Graph đang chạy bắt đầu từ `orchestrator` và kết thúc sau `generate`. Lớp HTTP kiểm tra auth, quyền truy cập và schema request. Registry cùng schema kiểm tra tên tool và tham số khi agent thực thi.
 
-Hai node trên graph:
+## Điểm tích hợp dự kiến
 
-| Node | Vị trí | Việc |
-|---|---|---|
-| `input_guard` | Ngay sau START | Kiểm tra `query` trước khi vào orchestrator |
-| `output_guard` | Ngay sau `generate`, trước END | Kiểm tra `answer` trước khi trả user |
+| Kiểm tra | Vị trí và hành vi dự kiến |
+|---|---|
+| Input guard | Trước `orchestrator`. `allow` tiếp tục graph; `refuse` tạo phản hồi phù hợp rồi kết thúc. |
+| Output guard | `allow` cho phép phát câu trả lời; `rewrite` hoặc `strip` chỉnh nội dung; `refuse` thay bằng phản hồi phù hợp. |
 
-Không có tool-policy node riêng trong phạm vi này.
+Luồng hiện tại phát `message_delta` khi `generate` nhận token. Nếu output cần được duyệt trước khi hiển thị, thiết kế mới phải kiểm tra trước lần phát `message_delta` đầu tiên, ví dụ bằng cách đệm nội dung đủ để duyệt. Kiểm tra sau khi stream xong chỉ tác động được lên phần chưa phát hoặc dữ liệu cuối.
 
-## Hành vi
-
-### `input_guard`
-
-- **allow** → `orchestrator`
-- **refuse** → ghi `answer` = template từ chối → **END**  
-  (không qua `generate` / `output_guard`)
-
-### `output_guard`
-
-- **allow** → END (giữ `answer`)
-- **rewrite** / **strip** → sửa `answer` rồi END
-- **refuse** → thay `answer` bằng template từ chối rồi END
-
-## GuardDecision
+## Schema dự kiến
 
 ```text
 allowed: bool
@@ -37,26 +23,4 @@ reason: str
 decided_by: rules | moderation | llm
 ```
 
-State: field `guard: GuardDecision | null` — xem [`state.md`](./state.md).
-
-## Code dự kiến
-
-```text
-agent/guardrails/
-├── __init__.py
-├── types.py           # GuardDecision
-├── input_check.py     # check_input(query, …)
-└── output_check.py    # check_output(answer, …)
-
-agent/nodes/
-├── input_guard.py
-└── output_guard.py
-```
-
-Node chỉ gọi port; rule/moderation nằm trong `agent/guardrails/`. MVP có thể là rules; sau đổi impl mà graph không đổi.
-
-## Khi đổi gì thì đụng đâu
-
-- Đổi rule input/output → `agent/guardrails/` + tests  
-- Đổi edge allow/refuse → `graph.py` + [`nodes.md`](./nodes.md)  
-- Đổi schema quyết định → `types` / `state` + nodes guard  
+Khi triển khai, node gọi lớp kiểm tra độc lập. Cần kiểm thử nhánh từ chối, nhánh sửa nội dung và thứ tự phát SSE.

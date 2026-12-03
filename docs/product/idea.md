@@ -1,50 +1,22 @@
-# Ý tưởng sản phẩm
+# Phạm vi sản phẩm
 
-## Project
+[Domain và API hiện tại](./domain-architecture.md)
 
-Không gian làm việc riêng của user. Mỗi project có:
+## Đã có trong backend
 
-- Mô tả project
-- Persona
-- File `.md` ghi nhớ riêng của project
-- Context RAG từ tài liệu đã ingest/embed (file + metadata lưu trên Cloudflare R2, vector lưu trên Qdrant)
+- **Project** là workspace của một tài khoản. Project lưu mô tả, persona, icon và `memory_md`. Persona và memory được lưu như metadata, để dành cho việc đưa vào ngữ cảnh agent sau này.
+- **Session** có thể đứng riêng hoặc gắn một project lúc tạo. Có thể ghim main hoặc sub, tối đa ba session mỗi tài khoản.
+- **Subsession** là nhánh một cấp từ main. Agent nhận lịch sử của main đến điểm fork và nội dung riêng của nhánh. Main và sub có thể được đặt title tự động ở lượt đầu.
+- **Lượt chat** hỗ trợ SSE và reconnect, sửa user message trên main, hỏi từ đoạn chọn, regenerate từ message đã có, cùng snapshot thời gian/vị trí theo quyền của tài khoản.
 
-## Session
+## Thiết kế mở rộng
 
-Một cuộc hội thoại. Có thể:
+### Take Note
 
-- Gắn với một project, hoặc không gắn project
-- **Khi một session đã được gắn với một project thì gắn mãi mãi với project đó**, không thể chuyển sang project khác hoặc bỏ gắn
-- Có context riêng của session
-- Chứa file được upload trong session
-- Có một **luồng chính**; từ luồng chính có thể tạo nhiều **subsession** (nhánh fork)
-- Có thể **pin** session (main hoặc sub, tối đa 3/user chung) để nổi trên danh sách
+Ghi chú riêng của người dùng, dự kiến gắn với session chính và nằm ngoài ngữ cảnh của agent.
 
-## Subsession
+### File upload và RAG
 
-- Chỉ fork được từ session chính, không fork tiếp từ subsession
-- Khi fork, subsession kế thừa toàn bộ context lịch sử từ đầu session chính đến điểm fork (không lấy phần sau điểm fork trên nhánh chính)
-- Sau điểm fork, subsession chat độc lập với nhánh chính
-- Subsession chỉ thuộc về một session chính, không có Take Note riêng
-- Pin / auto-title giống main (title fork luôn null → auto ở tin đầu)
+Tài liệu sau upload dự kiến phục vụ ngữ cảnh của session. Nếu session có project, người dùng có thể chủ động chọn đưa tài liệu vào RAG của project. Thiết kế dùng Cloudflare R2 cho object và Qdrant cho vector.
 
-## Take Note
-
-- Gắn với session chính
-- Là ghi chú riêng của user, AI không đọc được và không đưa vào context
-- Không liên quan đến subsession
-
-## File upload
-
-- **Session có project:**
-  Sau khi upload/convert, file mặc định chỉ là context của session.
-  Hiện lựa chọn “Embed vào Project” → chỉ khi user xác nhận thì mới embed vào RAG của Project (Qdrant).
-
-- **Session không có project:**
-  Không hiện lựa chọn embed. File chỉ trở thành context của session.
-
-## Sửa / hỏi lại theo đoạn chat
-
-- Sửa tin nhắn mới nhất trên luồng chính → tiếp tục trên session chính
-- Sửa tin nhắn cũ trên luồng chính → fork ra subsession từ điểm đó
-- Bôi đen một đoạn chat → chọn hỏi tiếp ở session chính hoặc ở subsession
+Repo đã có chuyển đổi file cục bộ dạng PDF, DOCX, Markdown và TXT. Upload qua API, storage R2, embedding và retrieval là các bước tiếp theo. [Thiết kế ingest](../architecture/rag/ingest-pipeline.md) · [Thiết kế retrieve và rerank](../architecture/agent/generate-and-rag-ports.md)

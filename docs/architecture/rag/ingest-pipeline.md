@@ -1,10 +1,31 @@
-# Ingest pipeline (document → vector)
+# Chuyển tài liệu sang Markdown và thiết kế ingest
 
-Hub: `[../architecture.md](../architecture.md)` · Chunking (chi tiết): `[chunking.md](./chunking.md)` · Agent RAG ports: `[../agent/generate-and-rag-ports.md](../agent/generate-and-rag-ports.md)`
+[Kiến trúc dự án](../architecture.md) · [Thiết kế chunking](./chunking.md) · [Thiết kế retrieve và rerank](../agent/generate-and-rag-ports.md)
 
-## Mục đích
+## Triển khai hiện tại
 
-Mô tả **pipeline nạp tài liệu** sau upload. **Chunking đã chốt** (heading-aware + recursive + parent–child). Input không chỉ PDF: hỗ trợ thêm **Markdown sẵn**, **plain text (**`.txt`**)**, và **file docs** (vd. `.docx`). Model embed và vài knob vận hành vẫn mở. Nhánh **To Markdown** (PDF / MD / TXT / DOCX) đã có code qua `rag.ingest.to_markdown`. Các stage sau (dedup / chunk / embed / upsert) vẫn theo roadmap.
+[rag.ingest.to_markdown()](../../../rag/ingest/to_markdown.py) nhận đường dẫn file cục bộ và suy định dạng từ phần mở rộng hoặc `source_type`. Hàm trả `ToMarkdownResult` gồm `source_path`, `source_type`, `markdown`, `char_count` cùng `output_path` và `pages` khi có. Tham số `pages` dùng chỉ số từ 0 cho PDF có lớp text. [Schema kết quả](../../../rag/ingest/types.py) · [Kiểm thử converter](../../../tests/rag/test_to_markdown.py)
+
+| Định dạng | Xử lý |
+|---|---|
+| `.pdf` | Đọc lớp text với PyMuPDF4LLM |
+| `.md`, `.markdown`, `.txt` | Đọc UTF-8 |
+| `.docx` | Chuyển heading, đoạn văn và bảng đơn giản sang Markdown |
+
+Ví dụ chuyển một số trang trong file cục bộ.
+
+```python
+from rag.ingest.to_markdown import to_markdown
+
+result = to_markdown("example.pdf", pages=[0, 2], output_path="example.md")
+print(result.char_count)
+```
+
+`document_to_markdown` bọc converter để dùng độc lập qua `get_document_tools()`. Chat hiện dùng các tool đăng ký trong [registry](../agent/tools.md).
+
+## Thiết kế mở rộng
+
+Phần dưới mô tả pipeline dự kiến từ upload tới vector. R2, bảng tài liệu, dedup, chunk, embedding và upsert thuộc thiết kế mở rộng. Tên bảng `documents` trong sơ đồ là schema đề xuất, cần thống nhất với domain file khi triển khai API upload.
 
 ## Làm / không làm
 
@@ -14,27 +35,16 @@ Mô tả **pipeline nạp tài liệu** sau upload. **Chunking đã chốt** (he
 | Thứ tự bước + status trên `documents`                                                    | Semantic / agentic / late chunking (không phải MVP)               |
 | Multi-source: PDF, `.md` sẵn, `.txt`, docs (`.docx`) → cùng pipeline sau khi có Markdown | OCR / scan PDF; `.doc` legacy; mọi định dạng office khác ở MVP    |
 | Chunking: heading-aware MD + recursive token + overlap; parent–child retrieve            | Cắt fixed-size thuần; dựa `pymupdf4llm.to_chunks` làm nguồn chính |
-| Input/output từng stage (contract thô)                                                   | HTTP / JWT / OAuth                                                |
+| Input/output từng stage (contract thô)                                                   | HTTP và xác thực                                                |
 | Gắn `project_id` xuyên suốt                                                              | Logic chat / LangGraph nodes                                      |
 | Check trùng nội dung để bỏ qua chunk/embed                                               | Near-duplicate semantic (embedding similarity) — giai đoạn sau    |
 
 
 
 
-## Source types (MVP)
+### Định dạng nguồn trong pipeline dự kiến
 
-
-| `source_type` | Extension | Convert?                                                      | Ghi chú                                                          |
-| ------------- | --------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `pdf`         | `.pdf`    | Có — `pdf_to_md.py` (**đã có**)                               | Text layer only; no OCR                                          |
-| `markdown`    | `.md`     | **Không** — đọc UTF-8 → Markdown string                       | `load_text.py` ✅                                                |
-| `text`        | `.txt`    | **Không** — đọc UTF-8 → plain text (xem như MD không heading) | `load_text.py` ✅; chunk fallback recursive                      |
-| `docx`        | `.docx`   | Có — `docx_to_md.py` (**đã có**, python-docx)                 | Heading + paragraph + bảng đơn giản                              |
-
-
-Sau khi có Markdown (dù convert hay load sẵn), các stage **4 → 8 giống nhau**. Payload / DB nên lưu `source_type` + `filename` để citation và debug.
-
-Reject sớm ở upload nếu extension không thuộc bảng trên (hoặc map MIME → `source_type`).
+Pipeline sẽ nhận các định dạng converter hỗ trợ, kiểm tra định dạng ở cửa upload và lưu `source_type` cùng tên file để phục vụ trích dẫn. Sau khi có Markdown, các định dạng dùng cùng luồng dedup, chunk, embed và upsert.
 
 ## Luồng tổng
 
@@ -120,7 +130,7 @@ Document `duplicate` **không** có vector riêng; retrieve chỉ cần bản `r
 
 |             |                                                                                                                                           |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **Input**   | file (`pdf` | `md` | `txt` | `docx`), `user_id`, `project_id`                                                                             |
+| **Input**   | file (`pdf`, `md`, `txt`, `docx`), `user_id`, `project_id`                                                                             |
 | **Output**  | `document_id`, `storage_key` / URL R2, `status=pending`, `source_type`                                                                    |
 | **Chỗ**     | `app/services` + storage client R2 + DB                                                                                                   |
 | **Ghi chú** | API có thể trả `pending` ngay; ingest chạy sync ngắn hoặc `workers/`. Validate extension/MIME → set `source_type`. Reject type ngoài MVP. |
@@ -158,9 +168,9 @@ Document `duplicate` **không** có vector riêng; retrieve chỉ cần bản `r
 
 |            |                                                      |
 | ---------- | ---------------------------------------------------- |
-| **Input**  | path / bytes + `source_type`                         |
+| **Input**  | đường dẫn cục bộ + `source_type` tùy chọn                         |
 | **Output** | Markdown string (+ optional path `.md` phụ)          |
-| **Chỗ**    | dispatcher trong `pipeline.py` + converter theo type |
+| **Chỗ**    | dispatcher `rag/ingest/to_markdown.py` + converter theo type |
 
 
 
@@ -220,7 +230,7 @@ Index: `(project_id, content_sha256)`, `(project_id, file_sha256)`.
 
 **Tên kỹ thuật:** Heading-aware Markdown chunking + recursive token split (có overlap) + **parent–child** retrieval (small-to-big).
 
-**Chi tiết đầy đủ (ví dụ, edge cases, pseudo-code, so sánh kỹ thuật):** `[chunking.md](./chunking.md)`.
+**Chi tiết đầy đủ (ví dụ, edge cases, pseudo-code, so sánh kỹ thuật):** [chunking.md(./chunking.md).
 
 
 |                 |                                                 |
@@ -244,7 +254,7 @@ Chat:    search child → load parent_id → generate (+ citation)
 | **Parent** | Store riêng → expand sau retrieve                                                        |
 
 
-Knob / contract / citation / Cách B: xem `[chunking.md](./chunking.md)`. Port retrieve: `[../agent/generate-and-rag-ports.md](../agent/generate-and-rag-ports.md)`.
+Knob / contract / citation / Cách B: xem [chunking.md(./chunking.md). Port retrieve: [../agent/generate-and-rag-ports.md](../agent/generate-and-rag-ports.md).
 
 ### 6. Embed *(chưa chốt)*
 

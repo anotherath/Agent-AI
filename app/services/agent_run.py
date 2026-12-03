@@ -15,7 +15,7 @@ from agent.llm_providers import MissingModelCredentialError
 from agent.turn_context import TurnContext, turn_context_scope
 from app.services.langfuse_tracing import chat_turn_trace, flush_langfuse
 
-from agent.graph import get_compiled_graph
+from agent.graph import get_compiled_graph, graph_recursion_limit
 from agent.models import llm_model_scope
 from agent.nodes.util.run_budget import budget_scope
 from agent.nodes.util.tool_invocation import tool_result_payload
@@ -131,7 +131,10 @@ async def iter_agent_events(
                     query=query, user_id=user_id, session_id=session_id, run_id=rid
                 )
             )
-            lg_config = lg_ctx.get("config") or None
+            lg_config = {
+                **(lg_ctx.get("config") or {}),
+                "recursion_limit": graph_recursion_limit(state),
+            }
             graph_events = graph.astream_events(state, config=lg_config, version="v2")
             await stack.enter_async_context(aclosing(graph_events))
             async for event in graph_events:

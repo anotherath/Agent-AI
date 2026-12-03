@@ -9,9 +9,14 @@ from pydantic import BaseModel, Field, create_model
 from agent.config import get_tool_select_max_retries
 from agent.errors import ModelOutputError
 from agent.models import get_chat_model
+from agent.nodes.util.prompt_context import evidence
 from agent.nodes.util.structured_output import invoke_structured
-from agent.prompts.tool_select import TOOL_SELECT_SYSTEM, TOOL_SELECT_USER
-from agent.state import ToolPick
+from agent.prompts.tool_select import (
+    TOOL_RESELECT_USER,
+    TOOL_SELECT_SYSTEM,
+    TOOL_SELECT_USER,
+)
+from agent.state import ToolPick, ToolResult
 from agent.tools.registry import (
     NO_TOOL_NAME,
     is_no_tool,
@@ -77,6 +82,7 @@ def pick_single_tool(
     *,
     history_limit: int = TOOL_SELECT_HISTORY_LIMIT,
     allow_no_tool: bool = True,
+    failed_tool: ToolResult | None = None,
 ) -> ToolPick:
     """Chọn 1 tool. allow_no_tool=True chỉ cho tool_select; rematch plan → False."""
     schema = _tool_pick_schema(allow_no_tool=allow_no_tool)
@@ -92,6 +98,15 @@ def pick_single_tool(
         query=query,
         recent_messages=_format_recent_messages(messages, limit=history_limit),
     )
+    if failed_tool is not None:
+        failure = {
+            **failed_tool,
+            "result": {
+                "args": failed_tool.get("args"),
+                "error": failed_tool.get("result"),
+            },
+        }
+        user += TOOL_RESELECT_USER.format(failed_tool=evidence([failure]))
     max_retries = get_tool_select_max_retries()
 
     def _accept(picked: ToolPick) -> ToolPick | None:

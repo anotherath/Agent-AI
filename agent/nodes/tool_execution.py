@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent.nodes.util.run_budget import BudgetExhausted
+from agent.config import get_tool_reselect_max_retries
 from agent.nodes.util.tool_invocation import invoke_named_tool, tool_error_result
 from agent.state import AgentState
 from agent.tools.registry import (
@@ -23,31 +23,13 @@ def tool_execution_node(state: AgentState) -> dict[str, Any]:
 
     tool_name = pick.tool_name if pick is not None else None
     tool_args = pick.tool_args if pick is not None else None
+    reselect_count = state.get("tool_reselect_count", 0)
 
-    if is_no_tool(tool_name):
-        reason = ""
-        if pick is not None:
-            reason = (pick.reason or "").strip()
-        tool_results.append(no_tool_result(step=step, reason=reason))
-        return {"tool_results": tool_results, "step_index": step}
-
-    resolved = resolve_tool_name(tool_name)
-
-    if resolved is None:
-        raw_name = (tool_name or "").strip() or "(invalid)"
-        available = ", ".join(known_tool_names_sorted()) or "(none)"
-        tool_results.append(
-            tool_error_result(
-                step=step,
-                tool=raw_name,
-                args=tool_args,
-                code="unknown_tool",
-                detail=f"Unknown tool: {raw_name}. Available tools: {available}",
-            )
-        )
-        return {"tool_results": tool_results, "step_index": step}
-
-    try:
+    skip_tool = is_no_tool(tool_name)
+    if skip_tool:
+        reason = pick.reason.strip() if pick is not None else ""
+        entry = no_tool_result(step=step, reason=reason)
+    elif resolved := resolve_tool_name(tool_name):
         entry = invoke_named_tool(
             tool_name=resolved,
             tool_args=tool_args,
@@ -55,12 +37,31 @@ def tool_execution_node(state: AgentState) -> dict[str, Any]:
             tool_results=tool_results,
             step=step,
         )
-    except BudgetExhausted:
-        if not tool_results:
-            raise
-        return {"after_tool_next": "generate"}
+    else:
+        raw_name = (tool_name or "").strip() or "(invalid)"
+        available = ", ".join(known_tool_names_sorted()) or "(none)"
+        entry = tool_error_result(
+            step=step,
+            tool=raw_name,
+            args=tool_args,
+            code="unknown_tool",
+            detail=f"Unknown tool: {raw_name}. Available tools: {available}",
+        )
+
     tool_results.append(entry)
-    return {"tool_results": tool_results, "step_index": step}
+    updates = {
+        "tool_results": tool_results,
+        "step_index": step,
+        "tool_reselect_count": 0,
+    }
+    if entry.get("ok") is False:
+        if reselect_count < get_tool_reselect_max_retries():
+            updates["tool_reselect_count"] = reselect_count + 1
+        else:
+            updates["after_tool_next"] = "generate"
+    elif skip_tool and reselect_count:
+        updates["after_tool_next"] = "generate"
+    return updates
 
 
 __all__ = ["tool_execution_node"]

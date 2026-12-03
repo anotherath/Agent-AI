@@ -1,78 +1,33 @@
-# Multi-plan, execute & review budget
+# Lập plan, thực thi và review
 
-Hub: [`agent-architecture.md`](./agent-architecture.md) · Nodes: [`nodes.md`](./nodes.md) · Tools: [`tools.md`](./tools.md)
+[Kiến trúc agent](./agent-architecture.md) · [Schema state](./state.md) · [Tools](./tools.md)
 
-## Mục đích
+`orchestrator` hoặc `gather_review` có thể chọn nhánh `multi_plan`. `planner` dùng model chat để lập danh sách `PlanStep` gồm tên tool, tham số và mục đích. Schema giới hạn tên tool theo registry. Số bước mỗi plan được cắt theo `AGENT_MAX_PLAN_STEPS`, mặc định `6`. [Planner](../../../agent/nodes/planner.py)
 
-Chạy chuỗi tool có phụ thuộc (output bước trước → input bước sau) bằng **plan list cứng**, không để LLM gọi tool loạn. Sau execute: `gather_review` (Jev→LLM) quyết định tiếp hoặc generate.
+## Thực thi theo thứ tự
 
-## Làm / không làm
+`plan_execution` xử lý từng bước tuần tự và thêm kết quả vào `tool_results`. Chỉ số bước tính từ 0 và tiếp tục theo danh sách kết quả hiện có khi lập plan bổ sung. [Node thực thi](../../../agent/nodes/plan_execution.py)
 
-| Làm | Không làm |
-|---|---|
-| `multi_plan` → `plan[]` schema | Nhét dependency vào `single_tool` |
-| `execute_plan` tuần tự + resolve `$stepN` | Orchestrator gọi song song bước phụ thuộc |
-| `gather_review` + `max_review_loops` | Bắt user gọi từng tool thủ công |
-| Append `tool_results` mỗi bước | Gộp nhiều dependency thành một “super tool” |
+- Tham chiếu nguyên giá trị như `"$step0.numeric"` lấy đúng kiểu dữ liệu gốc. Tham chiếu nằm trong chuỗi được thay bằng text. Có thể truy cập chỉ số mảng, ví dụ `$step0.results.0.url`.
+- Nếu thiếu tên tool, thiếu args hoặc tham chiếu sai, node có thể gọi model để sửa tên hoặc tham số trong giới hạn `PLANNER_MAX_RETRIES`, mặc định `1`. Khi tham chiếu đến bước đã lỗi hoặc bị bỏ qua, bước phụ thuộc được ghi `tool_dependency_failed` và `skipped`. Các bước độc lập vẫn tiếp tục. [Resolve tham số](../../../agent/nodes/util/arg_resolution.py) · [Sửa bước](../../../agent/nodes/util/step_rematch.py)
 
-## Khi nào vào nhánh này
+Ví dụ tính phần trăm thay đổi từ kết quả một phép tính trước đó.
 
-Chỉ khi orchestrator chọn `multi_plan` (hoặc gather_review chọn `multi_plan` lại). Case 1 tool → `single_tool`.
-
-## Cơ chế
-
-1. Plan có **thứ tự** rõ (`PlanStep[]`).
-2. Mỗi bước xong → append `tool_results[]`: `{step, tool, args, result, ok}`.
-3. Trước bước kế, `execute_plan` **resolve** `tool_args` chứa reference tới bước trước rồi `tool.invoke(...)`.
-
-## Bind args
-
-| Cách | Khi nào |
-|---|---|
-| **`$stepN.path`** | Schema ổn định — ưu tiên |
-| **LLM điền args từng bước** | Result lệch schema / khó map cứng |
-
-### Ví dụ
-
-```text
-step0: time_shift(days=-7)
-       → result.date = "2026-11-01"
-
-step1: calc_percent_change(
-         old=100,
-         new=125
-       )
-       → result.percent_change = 25.0
-
-step2: tavily_search(
-         query="giải thích phần trăm thay đổi trong tài chính"
-       )
+```json
+[
+  {"tool_name":"calc_evaluate","tool_args":{"expression":"90 + 10"}},
+  {"tool_name":"calc_percent_change","tool_args":{"old":"$step0.numeric","new":125}}
+]
 ```
 
-## gather_review sau execute
+## Review sau khi chạy plan
 
-Classifier: xem [`routing-jev.md`](./routing-jev.md). Schema: [`state.md`](./state.md) (`ReviewDecision`).
+`gather_review` gửi câu hỏi và bản tóm tắt kết quả tool tới Decisions API. Khi confidence thấp hoặc Decisions API lỗi, node dùng LLM dự phòng. Kết quả review có ba nhánh. [Cấu hình định tuyến](./routing-decisions.md)
 
-| Quyết định | Hành động |
+| Kết quả | Bước tiếp |
 |---|---|
-| Đủ | → `generate` |
-| Thiếu 1 thứ | → `single_tool` (args chi tiết không nhét hết vào Choice) |
-| Thiếu nhiều | → `multi_plan` lại |
-| Hết `max_review_loops` | → `generate` (**code ép**, không gọi Jev) |
+| `generate` | Tổng hợp từ bằng chứng hiện có |
+| `single_tool` | Chọn và chạy thêm một tool. Nếu tool lỗi, vòng chọn lại xử lý lỗi trước. |
+| `multi_plan` | Lập plan bổ sung với kết quả đã thu thập |
 
-**Budget gợi ý:** `max_review_loops = 2` (hoặc 2–3).
-
-## Luồng ví dụ
-
-`Tính % thay đổi từ giá trị cũ sang mới, rồi search giải thích`
-
-1. orchestrator → `multi_plan`  
-2. plan: calc_percent_change → tavily_search  
-3. `execute_plan`  
-4. `gather_review` → đủ → `generate` → END  
-
-## Khi đổi gì thì đụng đâu
-
-- Đổi cú pháp `$stepN` → `execute_plan` + doc này + tests  
-- Đổi budget review → state default + graph guard  
-- Thêm tool vào plan → registry [`tools.md`](./tools.md) + mô tả cho `multi_plan` prompt
+Hết `MAX_REVIEW_LOOPS` (mặc định `2`) thì graph chuyển sang `generate`. Timeout toàn lượt vẫn áp dụng qua các vòng. [Cạnh thực thi](./nodes.md)

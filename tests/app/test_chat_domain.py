@@ -8,19 +8,19 @@ from collections.abc import Generator
 from unittest.mock import patch
 
 import pytest
-from app.core.config import get_settings
-from app.db.session import get_engine
-from app.services.errors import ConflictError, ForbiddenError, ServiceError
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import get_settings
 from app.db.models import ChatSession, Message, Project, User
+from app.db.session import get_engine
 from app.main import app
 from app.services import chat_sessions as chat_svc
 from app.services import messages as messages_svc
 from app.services import projects as projects_svc
+from app.services.errors import ConflictError, ForbiddenError, ServiceError
 
 load_dotenv()
 
@@ -236,7 +236,7 @@ async def _fake_agent_events(**kwargs):
 
 
 def test_sse_message_with_mocked_agent(db: Session, user: User, monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     main = chat_svc.create_main_session(db, user.id, title="sse")
     db.commit()
 
@@ -282,7 +282,7 @@ def test_sse_message_with_mocked_agent(db: Session, user: User, monkeypatch) -> 
 
 
 def test_sse_autotitle_on_first_message(db: Session, user: User, monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     main = chat_svc.create_main_session(db, user.id, title=None)
     db.commit()
 
@@ -483,7 +483,7 @@ def test_mark_read_and_has_unread(db: Session, user: User) -> None:
 
 
 def test_concurrent_run_returns_409(db: Session, user: User, monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     from datetime import UTC, datetime, timedelta
 
     from app.db.models import ChatRunRecord
@@ -546,32 +546,36 @@ def chat_client(db: Session, user: User):
         app.dependency_overrides.clear()
 
 
-@pytest.mark.parametrize("available_group", ["luna", "sol_terra", "neither"])
+@pytest.mark.parametrize("available_group", ["openai", "openrouter", "neither"])
 def test_model_credentials_gate_chat_before_writes(
     db: Session, user: User, chat_client, monkeypatch, available_group: str
 ):
     monkeypatch.setenv(
-        "OPENAI_LUNA_API_KEY", "test-luna" if available_group == "luna" else ""
+        "OPENAI_API_KEY", "test-openai" if available_group == "openai" else ""
     )
     monkeypatch.setenv(
-        "OPENAI_API_KEY", "test-sol-terra" if available_group == "sol_terra" else ""
+        "OPENROUTER_API_KEY",
+        "test-openrouter" if available_group == "openrouter" else "",
     )
     main = chat_svc.create_main_session(db, user.id, title="models")
     db.commit()
 
     models = chat_client.get("/api/v1/models")
     assert models.status_code == 200
+    assert models.json()["default"] == "openai:gpt-5.4-nano"
     assert {model["id"]: model["available"] for model in models.json()["items"]} == {
-        "vibi:gpt-6-luna": available_group == "luna",
-        "vibi:gpt-6.2-sol": available_group == "sol_terra",
-        "vibi:gpt-6.1-terra": available_group == "sol_terra",
+        "openai:gpt-5.4-nano": available_group == "openai",
+        "openrouter:openai/gpt-6-luna": available_group == "openrouter",
+        "openrouter:anthropic/claude-haiku-5.5": available_group == "openrouter",
+        "openrouter:deepseek/deepseek-v4.1-flash": available_group == "openrouter",
+        "openrouter:qwen/qwen3.8-flash": available_group == "openrouter",
     }
-    assert "test-luna" not in models.text
-    assert "test-sol-terra" not in models.text
+    assert "test-openai" not in models.text
+    assert "test-openrouter" not in models.text
 
     request = {"content": "hi"}
-    if available_group == "luna":
-        request["model"] = "vibi:gpt-6.2-sol"
+    if available_group == "openai":
+        request["model"] = "openrouter:openai/gpt-6-luna"
     with patch("app.api.v1.chat.chat_runs.start_chat_run") as start:
         response = chat_client.post(
             f"/api/v1/chat/sessions/{main.id}/messages", json=request
@@ -586,15 +590,15 @@ def test_model_credentials_gate_chat_before_writes(
 def test_sse_failed_answers_are_closed_and_not_persisted(
     db: Session, user: User, chat_client, monkeypatch, mode: str
 ):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-sol-terra")
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
     main = chat_svc.create_main_session(db, user.id, title="errors")
     db.commit()
     closed = False
 
     async def fake_events(**kwargs):
         nonlocal closed
-        assert kwargs["model"] == "vibi:gpt-6.2-sol"
+        assert kwargs["model"] == "openrouter:openai/gpt-6-luna"
         try:
             if mode == "empty":
                 yield {"event": "message_completed", "data": {"content": "  "}}
@@ -613,7 +617,7 @@ def test_sse_failed_answers_are_closed_and_not_persisted(
     with patch("app.services.chat_runs.iter_agent_events", new=fake_events):
         response = chat_client.post(
             f"/api/v1/chat/sessions/{main.id}/messages",
-            json={"content": "hello", "model": "vibi:gpt-6.2-sol"},
+            json={"content": "hello", "model": "openrouter:openai/gpt-6-luna"},
         )
     assert response.status_code == 200
     assert "event: error" in response.text
@@ -630,11 +634,15 @@ def test_sse_failed_answers_are_closed_and_not_persisted(
 def test_regenerate_missing_inherited_model_key_does_not_mark_read(
     db: Session, user: User, chat_client, monkeypatch
 ):
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
-    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
     main = chat_svc.create_main_session(db, user.id, title="history")
     message = messages_svc.add_message(
-        db, main, role="user", content="Hello", metadata={"model": "vibi:gpt-6.2-sol"}
+        db,
+        main,
+        role="user",
+        content="Hello",
+        metadata={"model": "openrouter:openai/gpt-6-luna"},
     )
     db.commit()
     before_read_at = main.last_read_at
@@ -655,7 +663,7 @@ def test_context_ack_replay_and_regenerate_privacy(chat_client, monkeypatch):
 
     from app.schemas.chat_context import NormalizedLocation
 
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     monkeypatch.setattr(
         "app.services.chat_context.browser_city",
         lambda point: NormalizedLocation(
@@ -819,7 +827,7 @@ def test_sse_resume_and_expired_run_retention(db, user, chat_client, monkeypatch
     from app.db.models import ChatRunRecord
     from app.services import chat_run_store as store
 
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     session = chat_svc.create_main_session(db, user.id, title="resume")
     db.commit()
     url = f"/api/v1/chat/sessions/{session.id}"
@@ -958,7 +966,7 @@ def test_parallel_writers_reserve_only_one_run(db, user, monkeypatch):
                     worker_db,
                     session=session,
                     user_message_id=message.id,
-                    model="vibi:gpt-6-luna",
+                    model="openai:gpt-5.4-nano",
                 )
             )
 
@@ -978,7 +986,7 @@ def test_run_deadline_closes_stream_without_assistant(
 ):
     import asyncio
 
-    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     monkeypatch.setenv("AGENT_RUN_TIMEOUT", "1")
     session = chat_svc.create_main_session(db, user.id, title="slow provider")
     db.commit()

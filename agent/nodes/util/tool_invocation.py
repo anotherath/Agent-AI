@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from agent.errors import AgentError
 from agent.models import get_chat_model
 from agent.nodes.util.arg_resolution import StepReferenceError, resolve_args
-from agent.nodes.util.run_budget import BudgetExhausted, RunTimeout, charge_tool
+from agent.nodes.util.run_budget import RunTimeout, charge_tool
 from agent.nodes.util.structured_output import invoke_structured
 from agent.state import ToolResult
 from agent.tools.registry import get_tool
@@ -124,7 +124,7 @@ def invoke_named_tool(
             code="invalid_tool_args",
             detail="Tham số tool không đúng schema.",
         )
-    except (BudgetExhausted, RunTimeout):
+    except RunTimeout:
         raise
     except AgentError as exc:
         return tool_error_result(**result, args=args, code=exc.code, detail=exc.detail)

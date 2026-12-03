@@ -69,7 +69,7 @@ async def generate_node(state: AgentState) -> dict[str, Any]:
     """Async để astream_events/SSE yield từng token, không block event loop."""
     if state.get("answer"):
         return {"answer": state["answer"]}
-    charge_model(final=True)
+    charge_model()
     max_tokens = resolve_generate_max_tokens()
     llm = get_chat_model(max_tokens=max_tokens)
     messages = build_generate_messages(state, max_tokens=max_tokens)

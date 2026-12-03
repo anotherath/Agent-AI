@@ -2,9 +2,9 @@
 
 Hub pipeline: [`ingest-pipeline.md`](./ingest-pipeline.md) · Retrieve ports: [`../agent/generate-and-rag-ports.md`](../agent/generate-and-rag-ports.md)
 
-## Mục đích
+## Trạng thái
 
-Giải thích chi tiết kỹ thuật chunking đã chốt cho đồ án: sau bước **PDF → Markdown**, cắt văn bản thế nào, lưu gì, và retrieve dùng ra sao.
+Tài liệu này mô tả **thiết kế chunking và retrieval**. Repo hiện triển khai chuyển file cục bộ sang Markdown. Heading-aware chunking, lưu parent, embedding và truy vấn Qdrant thuộc phần mở rộng. [Triển khai converter](./ingest-pipeline.md#triển-khai-hiện-tại)
 
 **Một câu:** Chunk Markdown theo heading, section dài thì recursive token split có overlap; embed **child**, lúc chat expand **parent** (small-to-big); parent text lưu store riêng (Cách B).
 
@@ -16,7 +16,7 @@ Giải thích chi tiết kỹ thuật chunking đã chốt cho đồ án: sau b�
 | Khó citation (“đoạn nào?”) | Có `heading_path` rõ |
 | Một vector chứa nhiều chủ đề | Child nhỏ → search sắc hơn |
 
-PDF đã qua `pymupdf4llm.to_markdown` → nguồn chunk là **Markdown có heading**, tận dụng cấu trúc đó thay vì bỏ đi.
+Thiết kế dùng Markdown từ converter PDF để nhận biết heading khi tài liệu có cấu trúc đó.
 
 ## Tổng quan 3 lớp kỹ thuật
 
@@ -361,7 +361,7 @@ function retrieve(query, project_id, k):
 
 ```text
 rag/ingest/chunking.py     # split_by_headings, recursive_split, chunk_document
-rag/ingest/types.py        # Chunk, ParentRecord
+rag/ingest/types.py        # dự kiến bổ sung Chunk và ParentRecord
 rag/parents.py             # save / get / delete by document_id
 rag/vectorstore.py         # collection per project, upsert children
 rag/retriever.py           # search + expand parents + citation fields
