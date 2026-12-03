@@ -9,7 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from agent.llm_providers import default_model_id, is_known_model
+from agent.llm_providers import (
+    MissingModelCredentialError,
+    UnknownModelError,
+    is_known_model,
+    resolve_model,
+)
 from app.api.deps import get_current_user
 from app.api.errors import raise_service_error
 from app.api.sse import stream_run_sse
@@ -43,13 +48,22 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 
 
 def _resolve_request_model(model: str | None) -> str:
-    """Validate optional catalog id; trống → default."""
-    raw = (model or "").strip()
-    if not raw:
-        return default_model_id()
-    if not is_known_model(raw):
-        raise HTTPException(status_code=400, detail=f"Unknown model: {raw}")
-    return raw
+    """Kiểm tra ID và credential trước khi ghi dữ liệu của lượt chat."""
+    try:
+        return resolve_model(model).catalog_id
+    except UnknownModelError:
+        raise HTTPException(
+            status_code=400, detail=f"Unknown model: {(model or '').strip()}"
+        ) from None
+    except MissingModelCredentialError:
+        # Trả dữ liệu công khai, không đưa tên biến môi trường hoặc secret ra client.
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "model_unavailable",
+                "message": "Model chưa được cấu hình để sử dụng.",
+            },
+        ) from None
 
 
 def _model_from_message_metadata(msg) -> str | None:
@@ -60,6 +74,7 @@ def _model_from_message_metadata(msg) -> str | None:
     if isinstance(raw, str) and raw.strip() and is_known_model(raw.strip()):
         return raw.strip()
     return None
+
 
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -130,15 +145,14 @@ async def _start_and_stream(
     user: User,
     session: ChatSession,
     user_msg,
-    model: str | None = None,
+    model: str,
 ) -> StreamingResponse:
-    catalog_model = _resolve_request_model(model)
     try:
         run_id = await chat_runs.start_chat_run(
             user_id=user.id,
             session_id=session.id,
             user_message_id=user_msg.id,
-            model=catalog_model,
+            model=model,
         )
     except ServiceError as exc:
         raise_service_error(exc)
@@ -515,6 +529,10 @@ async def regenerate_message(
             session_id,
             user_message_id=body.user_message_id,
         )
+        requested_model = (body.model or "").strip() or _model_from_message_metadata(
+            user_msg
+        )
+        catalog_model = _resolve_request_model(requested_model)
         chat_runs.ensure_session_idle(db, target_session)
         chat_svc.mark_session_read(db, user.id, target_session.id)
         db.commit()
@@ -523,9 +541,6 @@ async def regenerate_message(
     except ServiceError as exc:
         raise_service_error(exc)
 
-    catalog_model = _resolve_request_model(
-        body.model or _model_from_message_metadata(user_msg)
-    )
     return await _start_and_stream(
         user=user,
         session=target_session,

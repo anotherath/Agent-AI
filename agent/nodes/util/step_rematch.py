@@ -9,24 +9,16 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ValidationError
 
+from agent.errors import ModelOutputError
 from agent.models import get_chat_model
 from agent.nodes.util.arg_resolution import resolve_args
+from agent.nodes.util.structured_output import invoke_structured
 from agent.state import PlanStep, ToolResult
-from agent.tools.registry import get_tool, resolve_tool_name
-from agent.tools.result_paths import TOOL_RESULT_PATHS
+from agent.tools.registry import get_tool, resolve_tool_name, tool_result_paths_text
 
 # Jinja/template: {{var}} ; hoặc {var} / {17 ngày trước} — không phải $stepN.
 _FAKE_DOUBLE_BRACE = re.compile(r"\{\{[^{}]{1,80}\}\}")
 _FAKE_SINGLE_BRACE = re.compile(r"\{(?!\$step)[^{}]{1,80}\}")
-_ARGS_ERROR_MARKERS = (
-    "validation error",
-    "field required",
-    "missing",
-    "input_value={}",
-    "type=missing",
-    "placeholder giả",
-    "{{",
-)
 
 
 def _walk_strings(value: Any) -> list[str]:
@@ -52,9 +44,7 @@ def has_fake_placeholder(tool_args: dict[str, Any] | None) -> bool:
     return False
 
 
-def missing_required_fields(
-    tool: BaseTool, args: dict[str, Any]
-) -> list[str]:
+def missing_required_fields(tool: BaseTool, args: dict[str, Any]) -> list[str]:
     schema = tool.args_schema
     if schema is None or not issubclass(schema, BaseModel):
         return []
@@ -65,16 +55,6 @@ def missing_required_fields(
     return missing
 
 
-def try_resolve_args(
-    tool_args: dict[str, Any] | None,
-    tool_results: list[ToolResult],
-) -> tuple[dict[str, Any] | None, str | None]:
-    try:
-        return resolve_args(tool_args, tool_results), None
-    except Exception as exc:  # noqa: BLE001
-        return None, str(exc)
-
-
 def precheck_step_args(
     *,
     tool_name: str,
@@ -82,14 +62,12 @@ def precheck_step_args(
     tool_results: list[ToolResult],
 ) -> str | None:
     """Trả về lý do lỗi args (sửa tại chỗ); None nếu tạm ổn để invoke."""
+    resolved = resolve_args(tool_args, tool_results)
     if has_fake_placeholder(tool_args):
         return (
             "tool_args chứa placeholder giả kiểu `{{var}}` / `{...}` "
             "(cấm; phải dùng literal hoặc `$stepN.path`)."
         )
-    resolved, err = try_resolve_args(tool_args, tool_results)
-    if err:
-        return f"Không resolve được $stepN.path: {err}"
     try:
         tool = get_tool(tool_name)
     except KeyError as exc:
@@ -101,22 +79,9 @@ def precheck_step_args(
     if schema is not None and issubclass(schema, BaseModel) and resolved is not None:
         try:
             schema.model_validate(resolved)
-        except ValidationError as exc:
-            return f"Args không khớp schema: {exc}"
+        except ValidationError:
+            return "Args không khớp schema"
     return None
-
-
-def is_args_failure(result_raw: Any) -> bool:
-    text = result_raw if isinstance(result_raw, str) else json.dumps(
-        result_raw, ensure_ascii=False, default=str
-    )
-    low = text.lower()
-    return any(m in low for m in _ARGS_ERROR_MARKERS)
-
-
-def _paths_hint() -> str:
-    blocks = [f"- {name}: {paths}" for name, paths in TOOL_RESULT_PATHS.items()]
-    return "\n".join(blocks) if blocks else "(không có)"
 
 
 def rematch_step_pick(
@@ -162,43 +127,43 @@ def rematch_step_args(
         f"Mô tả tool: {tool.description}\n"
         "Quy tắc:\n"
         "- Điền đủ field bắt buộc đúng schema.\n"
-        "- Tham chiếu bước trước bằng `$stepN.path` (N từ 0) hoặc chuỗi xen `$stepN.path`.\n"
-        "- CẤM placeholder giả: `{{today_date}}`, `{{var}}`, `{17 ngày trước}`, `{tên_biến}`.\n"
-        "- Với calc: điền số literal lấy từ tool_results (không để `{{today_sjc_buy}}`).\n"
+        "- Tham chiếu bước trước bằng `$stepN.path` (N từ 0) "
+        "hoặc dùng tham chiếu trong chuỗi.\n"
+        "- CẤM placeholder giả như `{{today_date}}` hoặc `{17 ngày trước}`.\n"
+        "- Với calc: lấy số từ tool_results hoặc dùng tham chiếu đến bước thành công.\n"
         "- Không trả lời user; chỉ điền args.\n\n"
-        f"Path kết quả tools:\n{_paths_hint()}"
+        f"Path kết quả tools:\n{tool_result_paths_text()}"
     )
+    previous = json.dumps(previous_args or {}, ensure_ascii=False, default=str)
+    results = json.dumps(tool_results, ensure_ascii=False, default=str)
     user = (
         f"Query: {query}\n"
         f"Purpose bước: {purpose}\n"
-        f"Args trước: {json.dumps(previous_args or {}, ensure_ascii=False, default=str)}\n"
+        f"Args trước: {previous}\n"
         f"Lỗi: {error}\n"
-        f"Tool results hiện có: "
-        f"{json.dumps(tool_results, ensure_ascii=False, default=str)}"
+        f"Tool results hiện có: {results}"
     )
     try:
-        filled = llm.invoke(
+        filled = invoke_structured(
+            llm,
             [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
-            ]
+            ],
+            lambda result: (
+                result if isinstance(result, schema) else schema.model_validate(result)
+            ),
         )
-    except Exception:  # noqa: BLE001
+    except ModelOutputError:
         return previous_args or {}
 
-    if isinstance(filled, BaseModel):
-        return filled.model_dump()
-    if isinstance(filled, dict):
-        return filled
-    return previous_args or {}
+    return filled.model_dump()
 
 
 __all__ = [
     "has_fake_placeholder",
     "missing_required_fields",
-    "try_resolve_args",
     "precheck_step_args",
-    "is_args_failure",
     "rematch_step_pick",
     "rematch_step_args",
 ]

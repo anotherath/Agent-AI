@@ -6,12 +6,15 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
 
+from agent.errors import AgentError, EmptyAnswerError
+from agent.models import llm_model_scope
 from app.db.models import ChatSession, Message, User
 from app.db.session import SessionLocal
 from app.services import chat_sessions as chat_svc
@@ -67,9 +70,7 @@ def _persist_session_title(
     session: ChatSession,
     title: str,
 ) -> str:
-    updated = chat_svc.update_session_title(
-        db, user_id, session.id, title=title
-    )
+    updated = chat_svc.update_session_title(db, user_id, session.id, title=title)
     db.commit()
     session.title = updated.title
     return updated.title or title
@@ -113,8 +114,10 @@ def heal_stale_run_state(db, session: ChatSession) -> ChatSession:
     side = SessionLocal()
     try:
         row = side.get(ChatSession, session.id)
-        if row is not None and row.run_status == "running" and not _is_run_live(
-            row.active_run_id
+        if (
+            row is not None
+            and row.run_status == "running"
+            and not _is_run_live(row.active_run_id)
         ):
             row.run_status = "idle"
             row.active_run_id = None
@@ -162,10 +165,31 @@ async def _cleanup_later(run_id: str) -> None:
         _runs.pop(run_id, None)
 
 
-async def _execute_run(run: ChatRun) -> None:
-    db = SessionLocal()
-    errored = False
+async def _update_run_title(
+    db, *, run: ChatRun, session: ChatSession, query: str
+) -> None:
     try:
+        with llm_model_scope(run.model):
+            title = await asyncio.to_thread(generate_session_title, query)
+        if title:
+            saved = _persist_session_title(
+                db, user_id=run.user_id, session=session, title=title
+            )
+            await _publish(
+                run, "session_updated", {"session_id": str(session.id), "title": saved}
+            )
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.warning(
+            "Chat run %s title update failed (%s)", run.run_id, type(exc).__name__
+        )
+
+
+async def _execute_run(run: ChatRun) -> None:
+    db = None
+    title_task: asyncio.Task[None] | None = None
+    try:
+        db = SessionLocal()
         user = db.get(User, run.user_id)
         session = db.get(ChatSession, run.session_id)
         user_message = db.get(Message, run.user_message_id)
@@ -173,15 +197,13 @@ async def _execute_run(run: ChatRun) -> None:
             await _publish(
                 run,
                 "error",
-                {"code": "not_found", "detail": "Run context missing"},
+                {
+                    "code": "not_found",
+                    "detail": "Run context missing",
+                    "run_id": str(run.run_id),
+                },
             )
-            errored = True
-            _set_run_state(
-                db,
-                run.session_id,
-                run_status="error",
-                active_run_id=None,
-            )
+            _set_run_state(db, run.session_id, run_status="error", active_run_id=None)
             await _finish(run, status="error")
             return
 
@@ -197,158 +219,117 @@ async def _execute_run(run: ChatRun) -> None:
 
         from app.services.selection_directives import expand_selection_directives
 
-        # DB keeps chip directives for FE; agent gets plain excerpt + question.
         query = expand_selection_directives(user_message.content)
         msg_count = _session_message_count(db, session.id)
-        title_task: asyncio.Task[str] | None = None
         if should_autotitle(session, message_count=msg_count):
             title_task = asyncio.create_task(
-                asyncio.to_thread(generate_session_title, query)
+                _update_run_title(db, run=run, session=session, query=query)
             )
 
-        context_rows = assemble_context_messages(db, session)
-        # Only messages before this user turn (excludes prior assistant
-        # siblings when regenerating the same user message).
-        history_rows: list[Any] = []
-        for row in context_rows:
+        # Khi regenerate, chỉ lấy các lượt trước user message đích.
+        history_rows: list[Message] = []
+        for row in assemble_context_messages(db, session):
             if row.id == user_message.id:
                 break
             history_rows.append(row)
         history = messages_to_agent_history(history_rows)
 
-        assistant_content = ""
-        steps: list[dict[str, Any]] = []
-        title_emitted = False
-
-        agent_aiter = iter_agent_events(
+        completion: dict[str, Any] | None = None
+        errored = False
+        stream = iter_agent_events(
             query=query,
             user_id=str(user.id),
             history=history,
             run_id=str(run.run_id),
             session_id=str(run.session_id),
             model=run.model,
-        ).__aiter__()
-        next_agent: asyncio.Task[Any] = asyncio.create_task(
-            agent_aiter.__anext__()
         )
-        pending: set[asyncio.Task[Any]] = {next_agent}
-        if title_task is not None:
-            pending.add(title_task)
-
-        while pending:
-            done, pending = await asyncio.wait(
-                pending, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in done:
-                if title_task is not None and task is title_task:
-                    if not title_emitted:
-                        try:
-                            title = task.result()
-                        except Exception:  # noqa: BLE001
-                            title = None
-                        if title:
-                            saved = _persist_session_title(
-                                db,
-                                user_id=user.id,
-                                session=session,
-                                title=title,
-                            )
-                            await _publish(
-                                run,
-                                "session_updated",
-                                {
-                                    "session_id": str(session.id),
-                                    "title": saved,
-                                },
-                            )
-                        title_emitted = True
-                    continue
-
-                try:
-                    evt = task.result()
-                except StopAsyncIteration:
-                    continue
-
+        # Trace và model scope được mở, đọc, đóng trong cùng một task.
+        async with aclosing(stream):
+            async for evt in stream:
                 name = evt["event"]
                 data = evt.get("data") or {}
                 if name == "message_completed":
-                    assistant_content = str(data.get("content") or "")
-                    steps = list(data.get("steps") or [])
-                    # Don't persist empty stubs — they break regenerate hydrate
-                    # (U → empty A → duplicate U).
-                    if not assistant_content.strip():
-                        data = {
-                            "assistant_message_id": None,
-                            "content": "",
-                        }
-                        await _publish(run, name, data)
-                        continue
-                    assistant_meta: dict[str, Any] = {
-                        "run_id": str(run.run_id),
-                        "steps": steps,
-                    }
-                    if run.model:
-                        assistant_meta["model"] = run.model
-                    assistant = add_message(
-                        db,
-                        session,
-                        role="assistant",
-                        content=assistant_content,
-                        metadata=assistant_meta,
-                        parent_message_id=user_message.id,
-                    )
-                    chat_svc.touch_session(db, session)
-                    db.commit()
-                    data = {
-                        "assistant_message_id": str(assistant.id),
-                        "content": assistant_content,
-                    }
-                    await _publish(run, name, data)
-                elif name == "error":
+                    completion = data
+                    continue
+                if name == "error":
                     errored = True
-                    db.rollback()
-                    await _publish(run, name, data)
-                else:
-                    await _publish(run, name, data)
+                    await _publish(run, name, {**data, "run_id": str(run.run_id)})
+                    break
+                await _publish(run, name, data)
 
-                next_agent = asyncio.create_task(agent_aiter.__anext__())
-                pending.add(next_agent)
+        if errored:
+            db.rollback()
+        else:
+            assistant_content = str((completion or {}).get("content") or "")
+            if not assistant_content.strip():
+                raise EmptyAnswerError()
+            assistant_meta: dict[str, Any] = {
+                "run_id": str(run.run_id),
+                "steps": list((completion or {}).get("steps") or []),
+            }
+            if run.model:
+                assistant_meta["model"] = run.model
+            assistant = add_message(
+                db,
+                session,
+                role="assistant",
+                content=assistant_content,
+                metadata=assistant_meta,
+                parent_message_id=user_message.id,
+            )
+            chat_svc.touch_session(db, session)
+            db.commit()
+            await _publish(
+                run,
+                "message_completed",
+                {
+                    "assistant_message_id": str(assistant.id),
+                    "content": assistant_content,
+                },
+            )
+            if title_task is not None:
+                await title_task
 
-        final_status = "error" if errored else "ok"
         _set_run_state(
             db,
             run.session_id,
             run_status="error" if errored else "completed",
             active_run_id=None,
         )
-        await _finish(run, status=final_status)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("chat run failed: %s", run.run_id)
-        try:
-            db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            await _publish(
-                run,
-                "error",
-                {"code": "internal", "detail": str(exc)},
-            )
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            _set_run_state(
-                db,
-                run.session_id,
-                run_status="error",
-                active_run_id=None,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        await _finish(run, status="error" if errored else "ok")
+    except (Exception, asyncio.CancelledError) as exc:
+        error = exc if isinstance(exc, AgentError) else AgentError()
+        logger.warning(
+            "Chat run %s failed: %s (%s)", run.run_id, error.code, type(exc).__name__
+        )
+        await _publish(
+            run,
+            "error",
+            {"code": error.code, "detail": error.detail, "run_id": str(run.run_id)},
+        )
+        if db is not None:
+            try:
+                db.rollback()
+                _set_run_state(
+                    db, run.session_id, run_status="error", active_run_id=None
+                )
+            except Exception as state_error:  # noqa: BLE001
+                logger.warning(
+                    "Could not clear failed chat run %s (%s)",
+                    run.run_id,
+                    type(state_error).__name__,
+                )
         if not run.finished:
             await _finish(run, status="error")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
     finally:
-        db.close()
+        if title_task is not None and not title_task.done():
+            title_task.cancel()
+            await asyncio.gather(title_task, return_exceptions=True)
+        if db is not None:
+            db.close()
         asyncio.create_task(_cleanup_later(str(run.run_id)))
 
 
@@ -409,13 +390,11 @@ async def iter_run_events(
         if live:
             run.subscribers.append(queue)
 
-    for event, data in snapshot:
-        yield event, data
-
-    if not live:
-        return
-
     try:
+        for event, data in snapshot:
+            yield event, data
+        if not live:
+            return
         while True:
             item = await queue.get()
             if item is _SENTINEL:

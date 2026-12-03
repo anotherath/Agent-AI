@@ -13,7 +13,7 @@ Runtime LangGraph: `docs/architecture/agent/`.
 ```text
 FE (cookie session)
   → app/ FastAPI  /api/v1/...
-       → Postgres (Supabase): quan hệ + metadata
+       → PostgreSQL (Docker Compose): quan hệ + metadata
        → Cloudflare R2: bytes file
        → (phase sau) rag/ → Qdrant: vector project
 ```

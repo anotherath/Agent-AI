@@ -152,3 +152,72 @@ def test_iter_agent_events_emits_step_delta() -> None:
     }
     for d in deltas:
         assert d["data"]["step_id"] in started_ids
+
+
+def test_failed_plan_steps_and_generation_error_are_streamed_without_raw_details():
+    async def fake_stream(*_args, **_kwargs):
+        yield {"event": "on_chain_start", "name": "plan_execution"}
+        yield {
+            "event": "on_tool_end",
+            "name": "tavily_search",
+            "metadata": {"langgraph_node": "plan_execution"},
+            "data": {"output": '{"error": "private diagnostic"}'},
+        }
+        yield {
+            "event": "on_chain_end",
+            "name": "plan_execution",
+            "data": {
+                "output": {
+                    "tool_results": [
+                        {"tool": "time_now", "step": 0, "ok": True},
+                        {
+                            "tool": "tavily_search",
+                            "step": 1,
+                            "ok": False,
+                            "code": "tool_failed",
+                        },
+                        {
+                            "tool": "tavily_extract",
+                            "step": 2,
+                            "ok": False,
+                            "skipped": True,
+                        },
+                    ],
+                },
+            },
+        }
+        yield {"event": "on_chain_start", "name": "generate"}
+        yield {
+            "event": "on_chat_model_stream",
+            "metadata": {"langgraph_node": "generate"},
+            "data": {"chunk": _FakeChunk("partial")},
+        }
+        raise RuntimeError("private diagnostic")
+
+    async def collect():
+        return [
+            event
+            async for event in iter_agent_events(
+                query="test", user_id="u1", history=[], run_id="run-2"
+            )
+        ]
+
+    graph = MagicMock(astream_events=fake_stream)
+    with (
+        patch("app.services.agent_run.get_compiled_graph", return_value=graph),
+        patch("app.services.agent_run.chat_turn_trace", return_value=_NullTrace()),
+        patch("app.services.agent_run.flush_langfuse"),
+    ):
+        events = asyncio.run(collect())
+
+    steps = [evt["data"] for evt in events if evt["event"] == "step_finished"]
+    assert steps[0]["status"] == "partial"
+    assert [item["status"] for item in steps[0]["tool_outcomes"]] == [
+        "ok",
+        "error",
+        "skipped",
+    ]
+    assert steps[-1]["status"] == "error"
+    assert events[-1]["event"] == "error"
+    assert events[-1]["data"]["run_id"] == "run-2"
+    assert "private diagnostic" not in repr(events)

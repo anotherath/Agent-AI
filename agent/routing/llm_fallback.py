@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.errors import ModelOutputError
 from agent.models import get_chat_model
+from agent.nodes.util.structured_output import invoke_structured
 from agent.prompts.gather_review import (
     GATHER_REVIEW_LLM_SYSTEM,
     GATHER_REVIEW_LLM_USER,
@@ -20,7 +22,7 @@ def _coerce_route(result: Any) -> RouteDecision:
     elif result is None:
         raise ValueError("structured_output_none")
     else:
-        # Extra fields (tool_name, …) bị Pydantic bỏ — schema orchestrator chỉ còn nhánh.
+        # Pydantic bỏ các field ngoài schema, ví dụ tool_name.
         decision = RouteDecision.model_validate(result)
     decision.decided_by = "llm"
     decision.confidence = None
@@ -54,33 +56,24 @@ def llm_route(
         {"role": "system", "content": system},
         {"role": "user", "content": human},
     ]
-    result = llm.invoke(chat)
     try:
-        return _coerce_route(result)
-    except Exception:
-        # DeepSeek/proxy đôi khi trả content rỗng → structured output = None.
-        retry = llm.invoke(
-            [
-                *chat,
-                {
-                    "role": "user",
-                    "content": (
-                        "Lần trước không trả RouteDecision hợp lệ. "
-                        "Bắt buộc điền schema RouteDecision (route + reason)."
-                    ),
-                },
-            ]
+        return invoke_structured(llm, chat, _coerce_route)
+    except ModelOutputError:
+        chat.append(
+            {
+                "role": "user",
+                "content": "Trả RouteDecision hợp lệ với route và reason.",
+            }
         )
-        try:
-            return _coerce_route(retry)
-        except Exception:
-            # Không để crash UI — mặc định multi_plan để tool_select/plan tiếp tục.
-            return RouteDecision(
-                route="multi_plan",
-                reason="structured_output_none: fallback multi_plan",
-                decided_by="llm",
-                confidence=None,
-            )
+    try:
+        return invoke_structured(llm, chat, _coerce_route)
+    except ModelOutputError:
+        return RouteDecision(
+            route="multi_plan",
+            reason="structured_output_none: fallback multi_plan",
+            decided_by="llm",
+            confidence=None,
+        )
 
 
 def llm_review(
@@ -99,33 +92,24 @@ def llm_review(
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
-    result = llm.invoke(chat)
     try:
-        return _coerce_review(result)
-    except Exception:
-        retry = llm.invoke(
-            [
-                *chat,
-                {
-                    "role": "user",
-                    "content": (
-                        "Lần trước không trả ReviewDecision hợp lệ. "
-                        "Bắt buộc điền schema ReviewDecision (next + reason)."
-                    ),
-                },
-            ]
+        return invoke_structured(llm, chat, _coerce_review)
+    except ModelOutputError:
+        chat.append(
+            {
+                "role": "user",
+                "content": "Trả ReviewDecision hợp lệ với next và reason.",
+            }
         )
-        try:
-            return _coerce_review(retry)
-        except Exception:
-            return sanitize_review_decision(
-                ReviewDecision(
-                    next="generate",
-                    reason="structured_output_none: fallback generate",
-                    decided_by="llm",
-                    confidence=None,
-                )
-            )
+    try:
+        return invoke_structured(llm, chat, _coerce_review)
+    except ModelOutputError:
+        return ReviewDecision(
+            next="generate",
+            reason="structured_output_none: fallback generate",
+            decided_by="llm",
+            confidence=None,
+        )
 
 
 __all__ = ["llm_route", "llm_review"]

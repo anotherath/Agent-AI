@@ -18,9 +18,9 @@ from agent.routing.llm_fallback import llm_review, llm_route
 from agent.state import (
     DEFAULT_JEV_CONFIDENCE_THRESHOLD,
     ReviewDecision,
+    ReviewNext,
     RouteDecision,
     RouteKind,
-    ReviewNext,
 )
 
 _ROUTE_OPTIONS = frozenset(ORCHESTRATOR_CRITERIA)
@@ -41,7 +41,7 @@ def decide_route(
     jev = classify_choice(
         state=state,
         question_id="route",
-        instructions=ORCHESTRATOR_INSTRUCTIONS,
+        instructions=ORCHESTRATOR_INSTRUCTIONS.format(tool_catalog=tool_catalog),
         criteria=ORCHESTRATOR_CRITERIA,
     )
     if jev is not None and jev.confidence >= threshold and jev.choice in _ROUTE_OPTIONS:
@@ -72,7 +72,11 @@ def decide_review(
         instructions=GATHER_REVIEW_INSTRUCTIONS.format(tool_catalog=tool_catalog),
         criteria=GATHER_REVIEW_CRITERIA,
     )
-    if jev is not None and jev.confidence >= threshold and jev.choice in _REVIEW_OPTIONS:
+    if (
+        jev is not None
+        and jev.confidence >= threshold
+        and jev.choice in _REVIEW_OPTIONS
+    ):
         return ReviewDecision(
             next=jev.choice,  # type: ignore[arg-type]
             reason="jev",

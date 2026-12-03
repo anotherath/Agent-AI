@@ -6,6 +6,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from sympy import Symbol, integrate
 
+from agent.tools.calc.calculation_process import run_calculation
 from agent.tools.calc.descriptions import (
     CALC_INTEGRATE,
     CALC_INTEGRATE_EXPRESSION,
@@ -30,6 +31,14 @@ def calc_integrate(
     upper: str | None = None,
 ) -> str:
     """Tích phân bất định hoặc xác định."""
+    return run_calculation(
+        "calc_integrate", "expression", expression, variable, lower, upper
+    )
+
+
+def _integrate(
+    expression: str, variable: str, lower: str | None, upper: str | None
+) -> str:
     try:
         var = Symbol(variable.strip() or "x")
         expr = parse_math(expression)

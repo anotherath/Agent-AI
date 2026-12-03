@@ -11,6 +11,7 @@ class ModelOut(BaseModel):
     provider_label: str
     label: str
     is_default: bool = False
+    available: bool = Field(description="Server đã cấu hình credential cho model")
 
 
 class ModelListOut(BaseModel):

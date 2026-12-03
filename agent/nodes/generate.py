@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from openai import APIError
+
+from agent.errors import ModelProviderError
 from agent.models import get_chat_model, resolve_generate_max_tokens
 from agent.prompts.generate import GENERATE_SYSTEM, GENERATE_USER
 from agent.state import AgentState
+from agent.tools.registry import known_tool_names
 
 
 def _chunk_text(chunk: Any) -> str:
@@ -40,10 +44,16 @@ def build_generate_messages(
         tool_results=json.dumps(tool_results, ensure_ascii=False, default=str),
         documents=json.dumps(documents, ensure_ascii=False, default=str),
     )
+    system = GENERATE_SYSTEM.format(max_tokens=max_tokens)
+    if "tavily_search" not in known_tool_names():
+        system += (
+            "\nTìm kiếm web hiện không khả dụng. Nếu câu hỏi cần dữ liệu web "
+            "chưa có trong ngữ cảnh, hãy nêu giới hạn này và chỉ trả phần có căn cứ."
+        )
     messages: list[dict[str, str]] = [
         {
             "role": "system",
-            "content": GENERATE_SYSTEM.format(max_tokens=max_tokens),
+            "content": system,
         },
     ]
     for msg in state.get("messages") or []:
@@ -61,8 +71,11 @@ async def generate_node(state: AgentState) -> dict[str, Any]:
     llm = get_chat_model(max_tokens=max_tokens)
     messages = build_generate_messages(state, max_tokens=max_tokens)
     parts: list[str] = []
-    async for chunk in llm.astream(messages):
-        text = _chunk_text(chunk)
-        if text:
-            parts.append(text)
+    try:
+        async for chunk in llm.astream(messages):
+            text = _chunk_text(chunk)
+            if text:
+                parts.append(text)
+    except APIError as exc:
+        raise ModelProviderError() from exc
     return {"answer": "".join(parts).strip()}

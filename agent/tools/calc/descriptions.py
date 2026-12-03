@@ -6,12 +6,13 @@
 CALC_EVALUATE = (
     "Tính giá trị biểu thức toán học chính xác bằng SymPy.\n"
     "Dùng khi cần kết quả số hoặc symbolic tin cậy "
-    "(cộng trừ nhân chia, lũy thừa, căn, lượng giác, pi/e) thay vì để model tự ước lượng.\n"
+    "(cộng trừ nhân chia, lũy thừa, căn, lượng giác, pi/e) "
+    "thay vì để model tự ước lượng.\n"
     "Input: expression (bắt buộc); numeric (tùy chọn).\n"
     "Output: JSON {expression, symbolic, latex, numeric?}.\n"
-    "Lưu ý: biểu thức theo cú pháp SymPy/Python (vd. 2*(3+4)/7, sqrt(2), 2**10); "
-    "không phải chỗ chạy code Python tùy ý. "
-    "Không dùng để giải phương trình (calc_solve), đạo hàm/tích phân, hay % đổi (calc_percent_change)."
+    "Lưu ý: dùng cú pháp toán như 2*(3+4)/7, sqrt(2), sin(pi/2), 2^10 hoặc 2**10. "
+    "Giải phương trình dùng calc_solve, "
+    "tính phần trăm thay đổi dùng calc_percent_change."
 )
 
 CALC_EVALUATE_EXPRESSION = (
@@ -50,9 +51,7 @@ CALC_DIFF = (
     "Lưu ý: order từ 1 đến 5. Không dùng cho tích phân (calc_integrate)."
 )
 
-CALC_DIFF_EXPRESSION = (
-    "string (bắt buộc) - Biểu thức cần đạo hàm (ví dụ: x**3 + 2*x)."
-)
+CALC_DIFF_EXPRESSION = "string (bắt buộc) - Biểu thức cần đạo hàm (ví dụ: x**3 + 2*x)."
 CALC_DIFF_VARIABLE = "string (tùy chọn) - Biến đạo hàm (mặc định x)."
 CALC_DIFF_ORDER = "integer (tùy chọn) - Bậc đạo hàm từ 1 đến 5 (mặc định 1)."
 
@@ -63,14 +62,14 @@ CALC_INTEGRATE = (
     "Tích phân biểu thức theo một biến bằng SymPy (bất định hoặc có cận).\n"
     "Dùng khi cần nguyên hàm hoặc tích phân xác định chính xác.\n"
     "Input: expression (bắt buộc); variable, lower, upper (tùy chọn).\n"
-    "Output: JSON {expression, variable, definite, lower, upper, symbolic, latex, numeric}.\n"
+    "Output: JSON {expression, variable, definite, lower, upper, "
+    "symbolic, latex, numeric}.\n"
     "Lưu ý: truyền đủ lower và upper thì tích phân xác định; thiếu thì bất định. "
-    "Không phải mọi biểu thức đều có nguyên hàm dạng đóng. Không dùng cho đạo hàm (calc_diff)."
+    "Một số biểu thức có thể không có nguyên hàm dạng đóng. "
+    "Dùng calc_diff cho đạo hàm."
 )
 
-CALC_INTEGRATE_EXPRESSION = (
-    "string (bắt buộc) - Biểu thức cần tích phân (ví dụ: x**2)."
-)
+CALC_INTEGRATE_EXPRESSION = "string (bắt buộc) - Biểu thức cần tích phân (ví dụ: x**2)."
 CALC_INTEGRATE_VARIABLE = "string (tùy chọn) - Biến tích phân (mặc định x)."
 CALC_INTEGRATE_LOWER = (
     "string (tùy chọn) - Cận dưới (ví dụ: '0'). Cần kèm upper cho tích phân xác định."
@@ -90,7 +89,5 @@ CALC_PERCENT_CHANGE = (
     "Lưu ý: old = 0 sẽ lỗi. Ví dụ old=100, new=120 → percent_change = 20.0."
 )
 
-CALC_PERCENT_CHANGE_OLD = (
-    "float (bắt buộc) - Giá trị cũ (mẫu số; không được bằng 0)."
-)
+CALC_PERCENT_CHANGE_OLD = "float (bắt buộc) - Giá trị cũ (mẫu số; không được bằng 0)."
 CALC_PERCENT_CHANGE_NEW = "float (bắt buộc) - Giá trị mới."

@@ -15,6 +15,7 @@ Quy tắc:
 
 Lưu ý:
 - Nếu câu hỏi tính toán dù là tính toán đơn giản cũng phải gọi tool tính toán
+- Chỉ chọn nhánh dùng tool nếu danh sách bên dưới có tool liên quan.
 - Câu hỏi đơn giản như thời tiết hôm nay, thì phải chia ra làm 2 bước:
   - Bước 1: lấy thời gian hiện tại
   - Bước 2: tìm thông tin thời tiết dựa trên thời gian vừa lấy được
@@ -56,6 +57,7 @@ Quy tắc:
 
 Lưu ý:
 - Nếu câu hỏi tính toán dù đơn giản hay phức tạp thì phải gọi tool tính toán để đưa ra câu trả lời chính xác.
+- Chỉ chọn nhánh dùng tool nếu danh sách bên dưới có tool liên quan.
 - Câu hỏi cần sự chính xác cao như trong lĩnh vực (tài chính, toán học, thời sự) thì phải multi_plan.
 
 Danh sách Tool để hiểu hệ thống có những tool nào:

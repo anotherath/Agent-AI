@@ -6,6 +6,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from sympy import Symbol, diff
 
+from agent.tools.calc.calculation_process import run_calculation
 from agent.tools.calc.descriptions import (
     CALC_DIFF,
     CALC_DIFF_EXPRESSION,
@@ -23,6 +24,10 @@ class DiffInput(BaseModel):
 
 def calc_diff(expression: str, variable: str = "x", order: int = 1) -> str:
     """Đạo hàm biểu thức."""
+    return run_calculation("calc_diff", "expression", expression, variable, order)
+
+
+def _diff(expression: str, variable: str, order: int) -> str:
     try:
         var = Symbol(variable.strip() or "x")
         expr = parse_math(expression)

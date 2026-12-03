@@ -9,7 +9,8 @@ from agent.nodes.plan_execution import plan_execution_node
 from agent.state import PlanStep, ToolPick, initial_state
 
 
-def test_plan_execution_rematch_hallucinated_names() -> None:
+def test_plan_execution_rematch_hallucinated_names(monkeypatch) -> None:
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
     state = initial_state("Bây giờ VN mấy giờ rồi search giá vàng")
     state["plan"] = [
         PlanStep(
@@ -80,7 +81,8 @@ def test_plan_execution_soft_fail_when_rematch_fails() -> None:
     assert "Unknown tool" in payload["error"]
 
 
-def test_plan_execution_rematch_fake_placeholder_args() -> None:
+def test_plan_execution_rematch_fake_placeholder_args(monkeypatch) -> None:
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
     state = initial_state("giá vàng 17 ngày trước")
     state["plan"] = [
         PlanStep(
@@ -126,9 +128,7 @@ def test_has_fake_placeholder_double_brace() -> None:
     assert has_fake_placeholder({"query": "giá {{today_date}}"})
     assert has_fake_placeholder({"a": "{{today_sjc_buy}}", "b": "{{past_sjc_buy}}"})
     assert has_fake_placeholder({"query": "ngày {17 ngày trước}"})
-    assert not has_fake_placeholder(
-        {"query": "giá vàng ngày $step0.now.date_dmy"}
-    )
+    assert not has_fake_placeholder({"query": "giá vàng ngày $step0.now.date_dmy"})
     assert not has_fake_placeholder({"timezone": "Asia/Ho_Chi_Minh"})
 
 
@@ -166,3 +166,26 @@ def test_plan_execution_rematch_missing_required_args() -> None:
 
     rematch_mock.assert_called_once()
     assert out["tool_results"][0]["ok"] is True
+
+
+def test_plan_skips_dependencies_on_failed_steps() -> None:
+    state = initial_state("Lấy giờ và tính thời điểm ngày mai")
+    state["plan"] = [
+        PlanStep(tool_name="time_now", tool_args={"timezone": "invalid"}),
+        PlanStep(
+            tool_name="time_shift",
+            tool_args={"datetime_str": "$step0.now.iso", "days": 1},
+        ),
+        PlanStep(tool_name="time_now", tool_args={"timezone": "UTC"}),
+    ]
+    with patch(
+        "agent.nodes.plan_execution.invoke_named_tool",
+        side_effect=[
+            {"step": 0, "tool": "time_now", "ok": False, "result": "{}"},
+            {"step": 2, "tool": "time_now", "ok": True, "result": "{}"},
+        ],
+    ) as invoke:
+        results = plan_execution_node(state)["tool_results"]
+    assert [call.kwargs["step"] for call in invoke.call_args_list] == [0, 2]
+    assert results[1]["skipped"] is True
+    assert results[1]["code"] == "tool_dependency_failed"

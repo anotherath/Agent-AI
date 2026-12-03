@@ -54,11 +54,13 @@ Ví dụ:
       "purpose": "Lấy thời gian hiện tại để biết hôm nay là ngày nào"
     }},
     {{
-      "tool_name": "tavily_search",
+      "tool_name": "time_shift",
       "tool_args": {{
-        "query": "Giá bitcoin ngày $step0.now.date_dmy"
+        "datetime_str": "$step0.now.iso",
+        "days": -7,
+        "timezone": "Asia/Ho_Chi_Minh"
       }},
-      "purpose": "Tìm thông tin giá bitcoin dựa trên ngày hiện tại"
+      "purpose": "Tính thời điểm cách đây một tuần"
     }}
   ]
 }}

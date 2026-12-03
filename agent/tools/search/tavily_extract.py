@@ -11,6 +11,7 @@ from tavily import TavilyClient
 from agent.tools.search.client import (
     compact_tavily_extract_payload,
     require_api_key,
+    tavily_failure,
     to_tool_result,
 )
 from agent.tools.search.descriptions import (
@@ -50,13 +51,12 @@ def tavily_extract(
             format=format,
         )
         results = raw.get("results") or []
-        failed = raw.get("failed_results") or []
-        if not results and failed:
+        if not results:
             return to_tool_result(
                 {
                     "error": "Extract thất bại",
                     "url": url,
-                    "failed_results": failed,
+                    "code": "tool_failed",
                 }
             )
         item: dict[str, Any] | None = None
@@ -76,10 +76,8 @@ def tavily_extract(
                 format=format,
             )
         )
-    except ValueError as exc:
-        return to_tool_result({"error": str(exc), "url": url})
     except Exception as exc:  # noqa: BLE001
-        return to_tool_result({"error": str(exc), "url": url})
+        return to_tool_result({**tavily_failure("tavily_extract", exc), "url": url})
 
 
 def get_tavily_extract_tool() -> StructuredTool:

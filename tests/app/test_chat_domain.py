@@ -245,7 +245,8 @@ async def _fake_agent_events(**kwargs):
     }
 
 
-def test_sse_message_with_mocked_agent(db: Session, user: User) -> None:
+def test_sse_message_with_mocked_agent(db: Session, user: User, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
     main = chat_svc.create_main_session(db, user.id, title="sse")
     db.commit()
 
@@ -290,7 +291,8 @@ def test_sse_message_with_mocked_agent(db: Session, user: User) -> None:
     assert any(m.role == "assistant" and m.content == "hello from mock" for m in msgs)
 
 
-def test_sse_autotitle_on_first_message(db: Session, user: User) -> None:
+def test_sse_autotitle_on_first_message(db: Session, user: User, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
     main = chat_svc.create_main_session(db, user.id, title=None)
     db.commit()
 
@@ -500,7 +502,8 @@ def test_mark_read_and_has_unread(db: Session, user: User) -> None:
         app.dependency_overrides.clear()
 
 
-def test_concurrent_run_returns_409(db: Session, user: User) -> None:
+def test_concurrent_run_returns_409(db: Session, user: User, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
     from app.services import chat_runs as chat_runs_svc
     from app.services.chat_runs import ChatRun
 
@@ -539,3 +542,123 @@ def test_concurrent_run_returns_409(db: Session, user: User) -> None:
     finally:
         app.dependency_overrides.clear()
         chat_runs_svc._runs.clear()
+
+
+@pytest.fixture
+def chat_client(db: Session, user: User):
+    from app.api.deps import get_current_user
+    from app.db.session import get_db
+
+    def override_db():
+        yield db
+
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db] = override_db
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("available_group", ["luna", "sol_terra", "neither"])
+def test_model_credentials_gate_chat_before_writes(
+    db: Session, user: User, chat_client, monkeypatch, available_group: str
+):
+    monkeypatch.setenv(
+        "OPENAI_LUNA_API_KEY", "test-luna" if available_group == "luna" else ""
+    )
+    monkeypatch.setenv(
+        "OPENAI_API_KEY", "test-sol-terra" if available_group == "sol_terra" else ""
+    )
+    main = chat_svc.create_main_session(db, user.id, title="models")
+    db.commit()
+
+    models = chat_client.get("/api/v1/models")
+    assert models.status_code == 200
+    assert {model["id"]: model["available"] for model in models.json()["items"]} == {
+        "vibi:gpt-6-luna": available_group == "luna",
+        "vibi:gpt-6.2-sol": available_group == "sol_terra",
+        "vibi:gpt-6.1-terra": available_group == "sol_terra",
+    }
+    assert "test-luna" not in models.text
+    assert "test-sol-terra" not in models.text
+
+    request = {"content": "hi"}
+    if available_group == "luna":
+        request["model"] = "vibi:gpt-6.2-sol"
+    with patch("app.api.v1.chat.chat_runs.start_chat_run") as start:
+        response = chat_client.post(
+            f"/api/v1/chat/sessions/{main.id}/messages", json=request
+        )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "model_unavailable"
+    start.assert_not_called()
+    assert chat_svc.list_session_messages(db, main) == []
+
+
+@pytest.mark.parametrize("mode", ["empty", "partial_error"])
+def test_sse_failed_answers_are_closed_and_not_persisted(
+    db: Session, user: User, chat_client, monkeypatch, mode: str
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-sol-terra")
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "")
+    main = chat_svc.create_main_session(db, user.id, title="errors")
+    db.commit()
+    closed = False
+
+    async def fake_events(**kwargs):
+        nonlocal closed
+        assert kwargs["model"] == "vibi:gpt-6.2-sol"
+        try:
+            if mode == "empty":
+                yield {"event": "message_completed", "data": {"content": "  "}}
+            else:
+                yield {"event": "message_delta", "data": {"delta": "partial"}}
+                yield {
+                    "event": "error",
+                    "data": {
+                        "code": "model_provider_error",
+                        "detail": "test public detail",
+                    },
+                }
+        finally:
+            closed = True
+
+    with patch("app.services.chat_runs.iter_agent_events", new=fake_events):
+        response = chat_client.post(
+            f"/api/v1/chat/sessions/{main.id}/messages",
+            json={"content": "hello", "model": "vibi:gpt-6.2-sol"},
+        )
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    code = "empty_answer" if mode == "empty" else "model_provider_error"
+    assert code in response.text
+    assert "event: message_completed" not in response.text
+    assert '"status": "error"' in response.text
+    assert closed
+    db.refresh(main)
+    assert main.run_status == "error"
+    assert [msg.role for msg in chat_svc.list_session_messages(db, main)] == ["user"]
+
+
+def test_regenerate_missing_inherited_model_key_does_not_mark_read(
+    db: Session, user: User, chat_client, monkeypatch
+):
+    monkeypatch.setenv("OPENAI_LUNA_API_KEY", "test-luna")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    main = chat_svc.create_main_session(db, user.id, title="history")
+    message = messages_svc.add_message(
+        db, main, role="user", content="Hello", metadata={"model": "vibi:gpt-6.2-sol"}
+    )
+    db.commit()
+    before_read_at = main.last_read_at
+
+    with patch("app.api.v1.chat.chat_runs.start_chat_run") as start:
+        response = chat_client.post(
+            f"/api/v1/chat/sessions/{main.id}/regenerate",
+            json={"user_message_id": str(message.id)},
+        )
+    assert response.status_code == 503
+    start.assert_not_called()
+    db.refresh(main)
+    assert main.last_read_at == before_read_at

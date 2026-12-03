@@ -1,4 +1,4 @@
-"""Health check: ping Postgres (Supabase)."""
+"""Kiểm tra kết nối PostgreSQL."""
 
 from __future__ import annotations
 

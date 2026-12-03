@@ -1,4 +1,4 @@
-"""SQLAlchemy engine + session cho Supabase Postgres."""
+"""SQLAlchemy engine và session cho PostgreSQL."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ def get_engine() -> Engine:
     url = get_settings().database_url
     if not url:
         raise RuntimeError(
-            "DATABASE_URL is not set. Add it to .env "
-            "(Supabase → Database → Transaction pooler)."
+            "DATABASE_URL is not set. Start the backend with Docker Compose "
+            "or set DATABASE_URL in the environment."
         )
 
     _engine = create_engine(

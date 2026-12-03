@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -11,7 +12,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Giữ nội dung search đầy đủ; chỉ bỏ field nhiễu. Ceiling an toàn nếu 1 hit phình bất thường.
+logger = logging.getLogger(__name__)
+
+# Giới hạn từng kết quả trước khi đưa vào context của agent.
 DEFAULT_SEARCH_CONTENT_CHARS = 2500
 DEFAULT_SEARCH_ANSWER_CHARS = 2000
 DEFAULT_SEARCH_MAX_RESULTS_CAP = 10
@@ -27,13 +30,25 @@ _BARE_MEDIA_URL = re.compile(
 )
 
 
+def tavily_api_key() -> str:
+    return os.getenv("TAVILY_API_KEY", "").strip()
+
+
 def require_api_key() -> str:
-    key = os.getenv("TAVILY_API_KEY", "").strip()
+    key = tavily_api_key()
     if not key:
         raise ValueError(
             "Missing TAVILY_API_KEY. Set it in the environment or .env file."
         )
     return key
+
+
+def tavily_failure(tool: str, error: Exception) -> dict[str, Any]:
+    logger.warning("%s failed (%s)", tool, type(error).__name__)
+    return {
+        "error": "Dịch vụ Tavily không thể hoàn thành yêu cầu.",
+        "code": "tool_provider_error",
+    }
 
 
 def _normalize(text: str) -> str:

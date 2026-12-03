@@ -72,6 +72,8 @@ class ToolResult(TypedDict, total=False):
     args: dict[str, Any]
     result: Any
     ok: bool
+    code: str
+    skipped: bool
 
 
 # --- State graph ---

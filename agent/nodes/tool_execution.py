@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from agent.nodes.util.tool_invocation import invoke_named_tool
+from agent.nodes.util.tool_invocation import invoke_named_tool, tool_error_result
 from agent.state import AgentState
 from agent.tools.registry import (
     is_no_tool,
@@ -37,21 +36,13 @@ def tool_execution_node(state: AgentState) -> dict[str, Any]:
         raw_name = (tool_name or "").strip() or "(invalid)"
         available = ", ".join(known_tool_names_sorted()) or "(none)"
         tool_results.append(
-            {
-                "step": step,
-                "tool": raw_name,
-                "args": tool_args or {},
-                "result": json.dumps(
-                    {
-                        "error": (
-                            f"Unknown tool: {raw_name}. "
-                            f"Available tools: {available}"
-                        ),
-                    },
-                    ensure_ascii=False,
-                ),
-                "ok": False,
-            }
+            tool_error_result(
+                step=step,
+                tool=raw_name,
+                args=tool_args,
+                code="unknown_tool",
+                detail=f"Unknown tool: {raw_name}. Available tools: {available}",
+            )
         )
         return {"tool_results": tool_results, "step_index": step}
 

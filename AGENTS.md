@@ -1,13 +1,12 @@
 # AGENTS.md — quy ước cho AI làm việc trên repo
 
-## Supabase = Postgres only
+## PostgreSQL tự host bằng Docker
 
-Supabase trong dự án **chỉ** dùng làm **PostgreSQL** (connection string / SQLAlchemy).
+PostgreSQL chạy trong service `db` của Docker Compose. Dữ liệu được lưu trong volume `postgres_data`.
 
-- **Được:** `DATABASE_URL` trỏ tới Postgres (pooler) của Supabase; schema/migration/query qua SQLAlchemy.
-- **Không được:** Supabase Auth, Supabase Realtime, Storage SDK, Edge Functions, `supabase-py`, RLS thay cho auth app, hay bất kỳ API Supabase nào ngoài Postgres.
+Docker Compose cấu hình `DATABASE_URL` để FastAPI kết nối service `db`. Dùng SQLAlchemy cho model và truy vấn, Alembic cho migration.
 
-Auth (Google OAuth, session cookie, …) làm trên FastAPI/`app/`, không dùng Supabase Auth.
+FastAPI trong `app/` xử lý Google OAuth và session cookie.
 
 ---
 

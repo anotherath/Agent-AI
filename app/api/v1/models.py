@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from agent.llm_providers import default_model_id, list_public_models
+from agent.llm_providers import default_model_id, is_model_available, list_public_models
 from app.api.deps import get_current_user
 from app.db.models import User
 from app.schemas.models import ModelListOut, ModelOut
@@ -25,6 +25,7 @@ def list_models(
             provider_label=m.provider_label,
             label=m.label,
             is_default=m.is_default,
+            available=is_model_available(m.id),
         )
         for m in list_public_models()
     ]

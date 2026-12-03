@@ -6,6 +6,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 from sympy import Eq, Symbol, solve
 
+from agent.tools.calc.calculation_process import run_calculation
 from agent.tools.calc.descriptions import (
     CALC_SOLVE,
     CALC_SOLVE_EQUATION,
@@ -21,6 +22,10 @@ class SolveInput(BaseModel):
 
 def calc_solve(equation: str, variable: str = "x") -> str:
     """Giải phương trình theo một biến."""
+    return run_calculation("calc_solve", "equation", equation, variable)
+
+
+def _solve(equation: str, variable: str) -> str:
     try:
         var = Symbol(variable.strip() or "x")
         text = equation.strip()

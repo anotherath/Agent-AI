@@ -6,7 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, create_model
 
+from agent.errors import ModelOutputError
 from agent.models import get_chat_model
+from agent.nodes.util.structured_output import invoke_structured
 from agent.prompts.planner import PLANNER_SYSTEM, PLANNER_USER
 from agent.state import AgentState, PlanStep
 from agent.tools.registry import (
@@ -18,7 +20,7 @@ from agent.tools.registry import (
 
 
 class PlanOutput(BaseModel):
-    steps: list[PlanStep] = Field(default_factory=list)
+    steps: list[PlanStep]
 
 
 def _plan_output_schema() -> type[BaseModel]:
@@ -36,7 +38,7 @@ def _plan_output_schema() -> type[BaseModel]:
     )
     return create_model(
         "PlanOutputConstrained",
-        steps=(list[step_model], Field(default_factory=list)),
+        steps=(list[step_model], ...),
         __base__=BaseModel,
     )
 
@@ -84,30 +86,31 @@ def planner_node(state: AgentState) -> dict[str, Any]:
     )
     allowed = ", ".join(known_tool_names_sorted()) or "(không có)"
 
-    result = llm.invoke(
-        [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
-    )
-    steps = sanitize_plan_steps(_parse_steps(result))
+    chat = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    try:
+        steps = sanitize_plan_steps(invoke_structured(llm, chat, _parse_steps))
+    except ModelOutputError:
+        steps = None
 
-    # Rematch cả plan tối đa 1 lần nếu còn tool_name trống sau sanitize.
-    # Sửa args/$stepN từng bước: plan_execution + PLANNER_MAX_RETRIES.
-    if _steps_need_rematch(steps):
-        retry_user = (
-            f"{user}\n\n"
-            f"Lỗi: các bước sau có tool_name không hợp lệ hoặc trống:\n"
-            f"{_invalid_step_hints(steps)}\n"
-            f"Viết lại toàn bộ steps; mỗi bước chỉ được chọn đúng một tên trong: {allowed}."
+    if steps is None or _steps_need_rematch(steps):
+        hint = (
+            "Lần trước chưa trả JSON với danh sách steps hợp lệ."
+            if steps is None
+            else f"Các bước có tool_name không hợp lệ:\n{_invalid_step_hints(steps)}"
         )
-        result2 = llm.invoke(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": retry_user},
-            ]
-        )
-        steps = sanitize_plan_steps(_parse_steps(result2))
+        corrected = [
+            *chat,
+            {"role": "user", "content": f"{hint}\nChỉ chọn tên tool trong: {allowed}."},
+        ]
+        try:
+            steps = sanitize_plan_steps(invoke_structured(llm, corrected, _parse_steps))
+        except ModelOutputError:
+            if steps is None:
+                raise
+            # Giữ các bước dùng được, plan_execution sẽ sửa các bước còn lỗi.
 
     return {
         "plan": steps,

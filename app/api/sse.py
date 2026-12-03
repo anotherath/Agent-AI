@@ -24,7 +24,7 @@ async def stream_run_sse(run_id: uuid.UUID | str) -> AsyncIterator[str]:
     except NotFoundError:
         yield _sse_pack(
             "error",
-            {"code": "run_not_found", "detail": "Run not found"},
+            {"code": "run_not_found", "detail": "Run not found", "run_id": str(run_id)},
         )
         yield _sse_pack(
             "done",

@@ -14,6 +14,14 @@ _STEP_REF_FULL = re.compile(r"^\$step(\d+)(?:\.(.+))?$")
 _STEP_REF_INLINE = re.compile(r"\$step(\d+)(?:\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*))?")
 
 
+class StepReferenceError(KeyError):
+    """Tham chiếu thiếu bước hoặc không khớp path."""
+
+
+class FailedStepError(StepReferenceError):
+    """Bước được tham chiếu đã lỗi hoặc bị bỏ qua."""
+
+
 def _parse_result(raw: Any) -> Any:
     if isinstance(raw, str):
         try:
@@ -41,14 +49,29 @@ def _dig(obj: Any, path: str) -> Any:
 def _result_for_step(tool_results: list[ToolResult], step: int) -> Any:
     for entry in tool_results:
         if entry.get("step") == step:
+            if (
+                entry.get("ok") is False
+                or entry.get("skipped")
+                or entry.get("tool") == "no_tool"
+            ):
+                raise FailedStepError(f"Bước $step{step} không có kết quả thành công")
             return _parse_result(entry.get("result"))
-    raise KeyError(f"No tool_results for step {step}")
+    raise StepReferenceError(f"Chưa có kết quả cho bước $step{step}")
 
 
-def _lookup(step: int, path: str | None, tool_results: list[ToolResult]) -> Any:
+def _lookup(step_text: str, path: str | None, tool_results: list[ToolResult]) -> Any:
+    try:
+        step = int(step_text)
+    except ValueError as exc:
+        raise StepReferenceError("Chỉ số bước không hợp lệ") from exc
     payload = _result_for_step(tool_results, step)
     if path:
-        return _dig(payload, path)
+        try:
+            return _dig(payload, path)
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise StepReferenceError(
+                f"Path không hợp lệ trong bước $step{step}"
+            ) from exc
     return payload
 
 
@@ -65,13 +88,13 @@ def resolve_value(value: Any, tool_results: list[ToolResult]) -> Any:
         stripped = value.strip()
         full = _STEP_REF_FULL.match(stripped)
         if full:
-            return _lookup(int(full.group(1)), full.group(2), tool_results)
+            return _lookup(full.group(1), full.group(2), tool_results)
 
         if _STEP_REF_INLINE.search(value):
 
             def _replace(match: re.Match[str]) -> str:
                 return _format_embedded(
-                    _lookup(int(match.group(1)), match.group(2), tool_results)
+                    _lookup(match.group(1), match.group(2), tool_results)
                 )
 
             return _STEP_REF_INLINE.sub(_replace, value)

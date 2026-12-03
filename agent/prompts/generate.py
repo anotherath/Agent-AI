@@ -15,6 +15,7 @@ Quy tắc:
 - Câu trả lời tối đa {max_tokens} token.
 - Nếu phải trả lời dài hơn, hãy viết ngắn đủ ý với ngữ cảnh hội thoại phù hợp với độ dài tối đa {max_tokens} token.
 - Nếu thiếu dữ liệu cần nói rõ và không bịa số liệu.
+- Nếu tool lỗi hoặc bị bỏ qua, nêu phần nào chưa thể kiểm chứng bằng tool.
 - Không bịa số liệu Tool results.
 """
 

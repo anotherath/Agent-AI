@@ -5,6 +5,7 @@ from __future__ import annotations
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
+from agent.tools.calc.calculation_process import run_calculation
 from agent.tools.calc.descriptions import (
     CALC_EVALUATE,
     CALC_EVALUATE_EXPRESSION,
@@ -20,6 +21,10 @@ class EvaluateInput(BaseModel):
 
 def calc_evaluate(expression: str, numeric: bool = True) -> str:
     """Tính giá trị biểu thức bằng SymPy."""
+    return run_calculation("calc_evaluate", "expression", expression, numeric)
+
+
+def _evaluate(expression: str, numeric: bool) -> str:
     try:
         expr = parse_math(expression)
         return to_tool_result(

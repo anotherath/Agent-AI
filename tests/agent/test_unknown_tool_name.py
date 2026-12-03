@@ -120,7 +120,8 @@ def test_pick_single_tool_handles_none_structured_output() -> None:
     }
 
 
-def test_pick_single_tool_retries_after_invalid_name() -> None:
+def test_pick_single_tool_retries_after_invalid_name(monkeypatch) -> None:
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
     calls: list[Any] = []
 
     class FakeLLM:

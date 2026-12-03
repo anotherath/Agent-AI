@@ -7,7 +7,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, create_model
 
 from agent.config import get_tool_select_max_retries
+from agent.errors import ModelOutputError
 from agent.models import get_chat_model
+from agent.nodes.util.structured_output import invoke_structured
 from agent.prompts.tool_select import TOOL_SELECT_SYSTEM, TOOL_SELECT_USER
 from agent.state import ToolPick
 from agent.tools.registry import (
@@ -63,17 +65,9 @@ def _format_recent_messages(messages: list | None, *, limit: int) -> str:
 def _parse_pick(result: Any) -> ToolPick:
     if isinstance(result, ToolPick):
         return result
-    if result is None:
-        return ToolPick(tool_name="", reason="structured_output_none")
     if isinstance(result, BaseModel):
-        try:
-            return ToolPick.model_validate(result.model_dump())
-        except Exception as exc:  # noqa: BLE001
-            return ToolPick(tool_name="", reason=f"pick_invalid: {exc}")
-    try:
-        return ToolPick.model_validate(result)
-    except Exception as exc:  # noqa: BLE001
-        return ToolPick(tool_name="", reason=f"pick_invalid: {exc}")
+        result = result.model_dump()
+    return ToolPick.model_validate(result)
 
 
 def pick_single_tool(
@@ -124,43 +118,29 @@ def pick_single_tool(
             reason=picked.reason or "",
         )
 
-    try:
-        result = llm.invoke(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ]
-        )
-    except Exception as exc:  # noqa: BLE001
-        return ToolPick(tool_name="", reason=f"pick_failed: {exc}")
-
-    picked = _parse_pick(result)
-    accepted = _accept(picked)
-    if accepted is not None:
-        return accepted
-
-    bad = (picked.tool_name or "").strip() or "(trống)"
-    for _ in range(max_retries):
-        retry_user = (
-            f"{user}\n\n"
-            f"Lỗi: tool_name `{bad}` không hợp lệ hoặc trống. "
-            f"Bắt buộc chọn đúng một tên trong: {allowed}."
-        )
+    bad = "(trống)"
+    prompt = user
+    for _ in range(max_retries + 1):
         try:
-            result2 = llm.invoke(
+            picked = invoke_structured(
+                llm,
                 [
                     {"role": "system", "content": system},
-                    {"role": "user", "content": retry_user},
-                ]
+                    {"role": "user", "content": prompt},
+                ],
+                _parse_pick,
             )
-        except Exception as exc:  # noqa: BLE001
-            return ToolPick(tool_name="", reason=f"pick_retry_failed: {exc}")
-
-        picked2 = _parse_pick(result2)
-        accepted2 = _accept(picked2)
-        if accepted2 is not None:
-            return accepted2
-        bad = (picked2.tool_name or "").strip() or "(trống)"
+        except ModelOutputError:
+            picked = ToolPick()
+        accepted = _accept(picked)
+        if accepted is not None:
+            return accepted
+        bad = picked.tool_name.strip() or "(trống)"
+        prompt = (
+            f"{user}\n\n"
+            f"Lỗi: tool_name không hợp lệ hoặc trống. "
+            f"Bắt buộc chọn đúng một tên trong: {allowed}."
+        )
 
     return ToolPick(
         tool_name="",

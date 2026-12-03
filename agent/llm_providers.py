@@ -71,6 +71,10 @@ class UnknownModelError(ValueError):
     """Catalog id không nằm trong allowlist."""
 
 
+class MissingModelCredentialError(ValueError):
+    """Catalog có model nhưng chưa cấu hình credential."""
+
+
 def _providers_file() -> Path:
     raw = os.getenv("LLM_PROVIDERS_FILE", "").strip()
     if not raw:
@@ -253,6 +257,15 @@ def is_known_model(catalog_id: str | None) -> bool:
     return catalog_id.strip() in _get_catalog().by_id
 
 
+def _model_api_key(entry: _ModelEntry) -> str:
+    return os.getenv(entry.api_key_env, "").strip()
+
+
+def is_model_available(catalog_id: str) -> bool:
+    entry = _get_catalog().by_id.get(catalog_id.strip())
+    return entry is not None and bool(_model_api_key(entry))
+
+
 def resolve_model(catalog_id: str | None = None) -> ResolvedModel:
     """Map catalog id → api_key + base_url + upstream model.
 
@@ -265,9 +278,9 @@ def resolve_model(catalog_id: str | None = None) -> ResolvedModel:
     if entry is None:
         raise UnknownModelError(f"Unknown model: {cid!r}")
 
-    api_key = os.getenv(entry.api_key_env, "").strip()
+    api_key = _model_api_key(entry)
     if not api_key:
-        raise ValueError(
+        raise MissingModelCredentialError(
             f"Missing {entry.api_key_env} for model {cid!r} "
             f"(credential {entry.provider_id}/{entry.credential_id})."
         )
@@ -288,9 +301,11 @@ __all__ = [
     "PublicModel",
     "ResolvedModel",
     "UnknownModelError",
+    "MissingModelCredentialError",
     "list_public_models",
     "default_model_id",
     "is_known_model",
+    "is_model_available",
     "resolve_model",
     "clear_llm_providers_cache",
 ]

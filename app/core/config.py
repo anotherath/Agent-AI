@@ -1,4 +1,4 @@
-"""Settings đọc từ env (.env). Supabase chỉ dùng qua DATABASE_URL (Postgres)."""
+"""Cấu hình ứng dụng từ biến môi trường và file .env."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     database_url: str | None = Field(
         default=None,
         validation_alias="DATABASE_URL",
-        description="Postgres URI (Supabase transaction pooler).",
+        description="PostgreSQL connection URL.",
     )
 
     # Google OAuth (Authorization Code + PKCE)

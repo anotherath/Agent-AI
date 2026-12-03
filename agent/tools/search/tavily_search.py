@@ -12,6 +12,7 @@ from agent.tools.search.client import (
     DEFAULT_SEARCH_MAX_RESULTS_CAP,
     compact_tavily_search_payload,
     require_api_key,
+    tavily_failure,
     to_tool_result,
 )
 from agent.tools.search.descriptions import (
@@ -64,10 +65,8 @@ def tavily_search(
             answer=raw.get("answer") if "answer" in raw else None,
         )
         return to_tool_result(payload)
-    except ValueError as exc:
-        return to_tool_result({"error": str(exc), "query": query})
     except Exception as exc:  # noqa: BLE001
-        return to_tool_result({"error": str(exc), "query": query})
+        return to_tool_result({**tavily_failure("tavily_search", exc), "query": query})
 
 
 def get_tavily_search_tool() -> StructuredTool:

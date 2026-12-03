@@ -7,6 +7,7 @@ import json
 import pytest
 
 from agent.nodes.util.arg_resolution import resolve_args, resolve_value
+from agent.nodes.util.tool_invocation import invoke_named_tool
 
 
 def test_resolve_literal():
@@ -89,3 +90,16 @@ def test_resolve_inline_multiple_refs():
         )
         == "BTC 12-11-2026 vs 12-10-2026"
     )
+
+
+def test_single_tool_with_missing_dependency_returns_skipped_result():
+    entry = invoke_named_tool(
+        tool_name="time_shift",
+        tool_args={"datetime_str": "$step0.now.iso", "days": 1},
+        query="Tính ngày mai",
+        tool_results=[],
+        step=0,
+    )
+    assert entry["ok"] is False
+    assert entry["skipped"] is True
+    assert entry["code"] == "tool_dependency_failed"

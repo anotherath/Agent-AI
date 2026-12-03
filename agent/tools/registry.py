@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.tools import BaseTool
 
 from agent.tools import get_tools
+from agent.tools.search.client import tavily_api_key
 
 if TYPE_CHECKING:
     from agent.state import PlanStep, ReviewDecision, RouteDecision
@@ -21,9 +22,13 @@ NO_TOOL_DESCRIPTION = (
 )
 
 
-@lru_cache(maxsize=1)
 def get_tool_map() -> dict[str, BaseTool]:
-    return {t.name: t for t in get_tools()}
+    return _get_tool_map(bool(tavily_api_key()))
+
+
+@lru_cache(maxsize=2)
+def _get_tool_map(search_enabled: bool) -> dict[str, BaseTool]:
+    return {tool.name: tool for tool in get_tools(search_enabled=search_enabled)}
 
 
 def get_tool(name: str) -> BaseTool:
@@ -114,13 +119,14 @@ def no_tool_result(*, step: int, reason: str = "") -> dict[str, Any]:
         "args": {},
         "result": json.dumps(payload, ensure_ascii=False),
         "ok": True,
+        "skipped": True,
     }
 
 
 def tool_catalog_text() -> str:
     """Catalog tool thật — planner / orchestrator (không gồm no_tool)."""
     blocks: list[str] = []
-    for tool in get_tools():
+    for tool in get_tool_map().values():
         desc = (tool.description or "").strip()
         if desc:
             blocks.append(f"- {tool.name}:\n{desc}")
@@ -142,11 +148,11 @@ def tool_result_paths_text() -> str:
     """Catalog path `$stepN.*` của tool đang đăng ký — tách khỏi description."""
     from agent.tools.result_paths import tool_result_paths_text as _paths_text
 
-    return _paths_text()
+    return _paths_text(list(get_tool_map()))
 
 
 def clear_tool_map_cache() -> None:
-    get_tool_map.cache_clear()
+    _get_tool_map.cache_clear()
 
 
 __all__ = [

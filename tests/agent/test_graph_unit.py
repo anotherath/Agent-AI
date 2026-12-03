@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from agent.graph import build_graph, get_compiled_graph, clear_graph_cache
-from agent.state import ReviewDecision, RouteDecision, initial_state
+from agent.graph import build_graph, clear_graph_cache
+from agent.state import RouteDecision, initial_state
 
 
 def test_build_graph_has_expected_nodes():
@@ -29,7 +29,8 @@ def test_build_graph_has_expected_nodes():
     assert "output_guard" not in names
 
 
-def test_orchestrator_direct_to_generate():
+def test_orchestrator_direct_to_generate(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "")
     clear_graph_cache()
     decision = RouteDecision(
         route="direct",
@@ -52,6 +53,27 @@ def test_orchestrator_direct_to_generate():
         out = graph.invoke(initial_state("Chào bạn"))
     assert out["answer"] == "Xin chào!"
     assert out["route"].route == "direct"
+
+
+def test_catalog_tracks_optional_tavily(monkeypatch):
+    from agent.nodes.generate import build_generate_messages
+    from agent.tools.registry import (
+        known_tool_names,
+        tool_catalog_text,
+        tool_result_paths_text,
+    )
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
+    assert "tavily_search" in known_tool_names()
+    monkeypatch.setenv("TAVILY_API_KEY", "")
+    assert "tavily_search" not in known_tool_names()
+    assert "tavily_search" not in tool_catalog_text()
+    assert "tavily_search" not in tool_result_paths_text()
+    assert {"time_now", "calc_evaluate"} <= known_tool_names()
+    messages = build_generate_messages(
+        initial_state("Tin mới hôm nay?"), max_tokens=256
+    )
+    assert "Tìm kiếm web hiện không khả dụng" in messages[0]["content"]
 
 
 def test_gather_review_budget_forces_generate():
