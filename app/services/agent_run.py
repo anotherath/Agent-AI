@@ -11,22 +11,20 @@ from contextlib import AsyncExitStack, aclosing
 from typing import Any
 
 from agent.errors import AgentError, EmptyAnswerError, ModelProviderError
-from agent.llm_providers import MissingModelCredentialError
-from agent.turn_context import TurnContext, turn_context_scope
-from app.services.langfuse_tracing import chat_turn_trace, flush_langfuse
-
 from agent.graph import get_compiled_graph, graph_recursion_limit
+from agent.llm_providers import MissingModelCredentialError
 from agent.models import llm_model_scope
 from agent.nodes.util.run_budget import budget_scope
 from agent.nodes.util.tool_invocation import tool_result_payload
+from agent.reasoning import Reasoning
 from agent.state import AgentState, initial_state
+from agent.turn_context import TurnContext, turn_context_scope
+from app.services.langfuse_tracing import chat_turn_trace, flush_langfuse
 
 logger = logging.getLogger(__name__)
 
 NODE_KIND: dict[str, str] = {
     "orchestrator": "route",
-    "tool_select": "tool",
-    "tool_execution": "tool",
     "planner": "plan",
     "plan_execution": "plan",
     "gather_review": "plan",
@@ -106,6 +104,7 @@ async def iter_agent_events(
     run_id: str | None = None,
     session_id: str | None = None,
     model: str | None = None,
+    reasoning: Reasoning | None = None,
     turn_context: TurnContext | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Yield step_* + token message_delta (generate) + message_completed."""
@@ -114,7 +113,6 @@ async def iter_agent_events(
     open_steps: dict[str, str] = {}
     final_answer_parts: list[str] = []
     token_streamed = False
-    tool_result_count = 0
 
     try:
         graph = get_compiled_graph()
@@ -123,7 +121,7 @@ async def iter_agent_events(
             query, user_id=user_id, messages=history, model=catalog_model
         )
         async with AsyncExitStack() as stack:
-            stack.enter_context(llm_model_scope(catalog_model))
+            stack.enter_context(llm_model_scope(catalog_model, reasoning))
             stack.enter_context(turn_context_scope(turn_context))
             stack.enter_context(budget_scope())
             lg_ctx = stack.enter_context(
@@ -185,12 +183,10 @@ async def iter_agent_events(
                         "status": "ok",
                         "summary": summary,
                     }
-                    if name in {"plan_execution", "tool_execution"} and isinstance(
-                        output, dict
-                    ):
-                        results = output.get("tool_results") or []
-                        status, outcomes = _tool_outcomes(results[tool_result_count:])
-                        tool_result_count = len(results)
+                    if name == "plan_execution" and isinstance(output, dict):
+                        status, outcomes = _tool_outcomes(
+                            output.get("tool_attempts") or []
+                        )
                         step_row.update(status=status, tool_outcomes=outcomes)
                     if name == "generate" and isinstance(output, dict):
                         if (
@@ -341,17 +337,14 @@ async def iter_agent_events(
 def _summarize_node(node_name: str, payload: Any) -> str:
     if not isinstance(payload, dict):
         return node_name
-    if node_name == "orchestrator" and payload.get("route") is not None:
-        route = payload["route"]
-        route_name = getattr(route, "route", None) or (
-            route.get("route") if isinstance(route, dict) else None
-        )
-        return f"route={route_name}"
+    if node_name == "orchestrator" and (route := payload.get("route")):
+        next_node = route.get("next") if isinstance(route, dict) else route.next
+        return next_node or node_name
     if node_name == "generate" and payload.get("answer"):
         text = str(payload["answer"])
         return text[:120] + ("…" if len(text) > 120 else "")
-    if "tool_results" in payload and payload["tool_results"]:
-        last = payload["tool_results"][-1]
+    if payload.get("tool_attempts"):
+        last = payload["tool_attempts"][-1]
         tool = last.get("tool") if isinstance(last, dict) else None
         return f"tool={tool}" if tool else "tools updated"
     return node_name

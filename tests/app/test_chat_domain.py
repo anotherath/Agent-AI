@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Generator
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -236,7 +238,7 @@ async def _fake_agent_events(**kwargs):
 
 
 def test_sse_message_with_mocked_agent(db: Session, user: User, monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     main = chat_svc.create_main_session(db, user.id, title="sse")
     db.commit()
 
@@ -282,7 +284,7 @@ def test_sse_message_with_mocked_agent(db: Session, user: User, monkeypatch) -> 
 
 
 def test_sse_autotitle_on_first_message(db: Session, user: User, monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     main = chat_svc.create_main_session(db, user.id, title=None)
     db.commit()
 
@@ -483,7 +485,7 @@ def test_mark_read_and_has_unread(db: Session, user: User) -> None:
 
 
 def test_concurrent_run_returns_409(db: Session, user: User, monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     from datetime import UTC, datetime, timedelta
 
     from app.db.models import ChatRunRecord
@@ -546,44 +548,169 @@ def chat_client(db: Session, user: User):
         app.dependency_overrides.clear()
 
 
-@pytest.mark.parametrize("available_group", ["openai", "openrouter", "neither"])
+def _run_started(response):
+    assert response.status_code == 200, response.text
+    for item in response.text.strip().split("\n\n"):
+        if item.startswith("id:") or item.startswith("event:"):
+            fields = dict(line.split(": ", 1) for line in item.splitlines())
+            if fields.get("event") == "run_started":
+                return json.loads(fields["data"])
+    pytest.fail("SSE thiếu run_started")
+
+
+@pytest.mark.parametrize("has_key", [True, False])
 def test_model_credentials_gate_chat_before_writes(
-    db: Session, user: User, chat_client, monkeypatch, available_group: str
+    db: Session, user: User, chat_client, monkeypatch, has_key: bool
 ):
-    monkeypatch.setenv(
-        "OPENAI_API_KEY", "test-openai" if available_group == "openai" else ""
-    )
-    monkeypatch.setenv(
-        "OPENROUTER_API_KEY",
-        "test-openrouter" if available_group == "openrouter" else "",
-    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter" if has_key else "")
     main = chat_svc.create_main_session(db, user.id, title="models")
     db.commit()
 
     models = chat_client.get("/api/v1/models")
     assert models.status_code == 200
-    assert models.json()["default"] == "openai:gpt-5.4-nano"
+    assert models.json()["default"] == "openrouter:openai/gpt-6-luna"
     assert {model["id"]: model["available"] for model in models.json()["items"]} == {
-        "openai:gpt-5.4-nano": available_group == "openai",
-        "openrouter:openai/gpt-6-luna": available_group == "openrouter",
-        "openrouter:anthropic/claude-haiku-5.5": available_group == "openrouter",
-        "openrouter:deepseek/deepseek-v4.1-flash": available_group == "openrouter",
-        "openrouter:qwen/qwen3.8-flash": available_group == "openrouter",
+        "openrouter:openai/gpt-6-luna": has_key,
+        "openrouter:anthropic/claude-haiku-5.5": has_key,
+        "openrouter:nvidia/nemotron-3.5-super-vl:free": has_key,
+        "openrouter:nvidia/nemotron-3.5-lightning:free": has_key,
     }
-    assert "test-openai" not in models.text
     assert "test-openrouter" not in models.text
+    catalog = {model["id"]: model for model in models.json()["items"]}
+    for model_id in (
+        "openrouter:openai/gpt-6-luna",
+        "openrouter:anthropic/claude-haiku-5.5",
+    ):
+        model = catalog[model_id]
+        assert model["supported_efforts"] == ["low", "medium", "high", "xhigh", "max"]
+        assert model["default_reasoning"] == {"effort": "medium"}
+        assert not model["supports_reasoning_toggle"]
+    for model_id in (
+        "openrouter:nvidia/nemotron-3.5-super-vl:free",
+        "openrouter:nvidia/nemotron-3.5-lightning:free",
+    ):
+        model = catalog[model_id]
+        assert model["supported_efforts"] == []
+        assert model["default_reasoning"] is None
+        assert model["supports_reasoning_toggle"]
+    assert all(not model["supports_reasoning_budget"] for model in catalog.values())
+    assert all(
+        model["suggested_reasoning_budget"] is None for model in catalog.values()
+    )
 
     request = {"content": "hi"}
-    if available_group == "openai":
-        request["model"] = "openrouter:openai/gpt-6-luna"
+    if has_key:
+        request["model"] = "openai:gpt-5.4-nano"
     with patch("app.api.v1.chat.chat_runs.start_chat_run") as start:
         response = chat_client.post(
             f"/api/v1/chat/sessions/{main.id}/messages", json=request
         )
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "model_unavailable"
+    if has_key:
+        assert response.status_code == 400
+    else:
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "model_unavailable"
     start.assert_not_called()
     assert chat_svc.list_session_messages(db, main) == []
+
+
+def test_reasoning_validates_persists_and_regenerates(
+    db, user, chat_client, monkeypatch
+):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    main = chat_svc.create_main_session(db, user.id, title="reasoning")
+    db.commit()
+    url = f"/api/v1/chat/sessions/{main.id}"
+    calls = []
+
+    async def fake_events(**kwargs):
+        reasoning = kwargs["reasoning"]
+        calls.append((kwargs["model"], reasoning.model_dump() if reasoning else None))
+        yield {"event": "message_completed", "data": {"content": "Hello"}}
+
+    luna = "openrouter:openai/gpt-6-luna"
+    haiku = "openrouter:anthropic/claude-haiku-5.5"
+    with patch("app.services.chat_runs.iter_agent_events", new=fake_events):
+        invalid = chat_client.post(
+            f"{url}/messages",
+            json={
+                "content": "Hi",
+                "model": luna,
+                "reasoning": {"effort": "none"},
+            },
+        )
+        assert invalid.status_code == 400
+        assert invalid.json()["detail"]["code"] == "unsupported_reasoning"
+        assert chat_svc.list_session_messages(db, main) == []
+        assert chat_client.get(url).json()["last_used"] is None
+
+        response = chat_client.post(
+            f"{url}/messages",
+            json={"content": "Hi", "model": luna, "reasoning": {"effort": "high"}},
+        )
+        assert "event: message_completed" in response.text
+        first = _run_started(response)["last_used"]
+        assert first["model"] == luna
+        assert first["reasoning"] == {"effort": "high"}
+        assert datetime.fromisoformat(first["used_at"]).utcoffset().total_seconds() == 0
+        assert chat_client.get(url).json()["last_used"] == first
+        messages = chat_svc.list_session_messages(db, main)
+        assert [message.metadata_["reasoning"] for message in messages] == [
+            {"effort": "high"},
+            {"effort": "high"},
+        ]
+
+        for overrides in ({}, {"reasoning": None}, {"model": haiku}):
+            response = chat_client.post(
+                f"{url}/regenerate",
+                json={"user_message_id": str(messages[0].id), **overrides},
+            )
+            assert "event: message_completed" in response.text
+
+    latest = _run_started(response)["last_used"]
+    assert latest["model"] == haiku
+    assert latest["reasoning"] == {"effort": "medium"}
+    assert datetime.fromisoformat(latest["used_at"]) >= datetime.fromisoformat(
+        first["used_at"]
+    )
+    assert chat_client.get(url).json()["last_used"] == latest
+    items = chat_client.get("/api/v1/chat/sessions").json()["items"]
+    assert (
+        next(item for item in items if item["id"] == str(main.id))["last_used"]
+        == latest
+    )
+    hits = chat_client.get("/api/v1/chat/sessions/search", params={"q": "reasoning"})
+    assert hits.json()["items"][0]["session"]["last_used"] == latest
+    assert db.get(Message, messages[0].id).metadata_["reasoning"] == {"effort": "high"}
+
+    fork = chat_client.post(
+        f"{url}/fork", json={"forked_from_message_id": str(messages[1].id)}
+    )
+    assert fork.status_code == 201, fork.text
+    child = fork.json()
+    assert child["last_used"] is None
+    nemotron = "openrouter:nvidia/nemotron-3.5-super-vl:free"
+    with (
+        patch("app.services.chat_runs.iter_agent_events", new=fake_events),
+        patch("app.services.chat_runs.generate_session_title", return_value="Child"),
+    ):
+        reply = chat_client.post(
+            f"/api/v1/chat/sessions/{child['id']}/messages",
+            json={"content": "Subsession", "model": nemotron},
+        )
+    child_used = _run_started(reply)["last_used"]
+    assert child_used["model"] == nemotron
+    assert child_used["reasoning"] is None
+    assert chat_client.get(f"{url}/subsessions").json()[0]["last_used"] == child_used
+    assert chat_client.get(url).json()["last_used"] == latest
+
+    assert calls == [
+        (luna, {"effort": "high"}),
+        (luna, {"effort": "high"}),
+        (luna, {"effort": "medium"}),
+        (haiku, {"effort": "medium"}),
+        (nemotron, None),
+    ]
 
 
 @pytest.mark.parametrize("mode", ["empty", "partial_error"])
@@ -591,7 +718,6 @@ def test_sse_failed_answers_are_closed_and_not_persisted(
     db: Session, user: User, chat_client, monkeypatch, mode: str
 ):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
-    monkeypatch.setenv("OPENAI_API_KEY", "")
     main = chat_svc.create_main_session(db, user.id, title="errors")
     db.commit()
     closed = False
@@ -628,13 +754,13 @@ def test_sse_failed_answers_are_closed_and_not_persisted(
     assert closed
     db.refresh(main)
     assert main.run_status == "error"
+    assert main.last_used == _run_started(response)["last_used"]
     assert [msg.role for msg in chat_svc.list_session_messages(db, main)] == ["user"]
 
 
 def test_regenerate_missing_inherited_model_key_does_not_mark_read(
     db: Session, user: User, chat_client, monkeypatch
 ):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     main = chat_svc.create_main_session(db, user.id, title="history")
     message = messages_svc.add_message(
@@ -658,12 +784,45 @@ def test_regenerate_missing_inherited_model_key_does_not_mark_read(
     assert main.last_read_at == before_read_at
 
 
+def test_regenerate_removed_model_uses_default(db, user, chat_client, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
+    main = chat_svc.create_main_session(db, user.id, title="history")
+    message = messages_svc.add_message(
+        db,
+        main,
+        role="user",
+        content="Hello",
+        metadata={
+            "model": "openrouter:baidu/ernie-5.5-flash-preview:free",
+            "reasoning": {"effort": "high"},
+        },
+    )
+    db.commit()
+
+    async def fake_events(**kwargs):
+        assert kwargs["model"] == "openrouter:openai/gpt-6-luna"
+        assert kwargs["reasoning"].model_dump() == {"effort": "medium"}
+        yield {"event": "message_completed", "data": {"content": "Hello again"}}
+
+    with patch("app.services.chat_runs.iter_agent_events", new=fake_events):
+        response = chat_client.post(
+            f"/api/v1/chat/sessions/{main.id}/regenerate",
+            json={"user_message_id": str(message.id)},
+        )
+
+    assert response.status_code == 200
+    assert "event: message_completed" in response.text
+    assert chat_svc.list_session_messages(db, main)[-1].metadata_["model"] == (
+        "openrouter:openai/gpt-6-luna"
+    )
+
+
 def test_context_ack_replay_and_regenerate_privacy(chat_client, monkeypatch):
     import json
 
     from app.schemas.chat_context import NormalizedLocation
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     monkeypatch.setattr(
         "app.services.chat_context.browser_city",
         lambda point: NormalizedLocation(
@@ -827,7 +986,7 @@ def test_sse_resume_and_expired_run_retention(db, user, chat_client, monkeypatch
     from app.db.models import ChatRunRecord
     from app.services import chat_run_store as store
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     session = chat_svc.create_main_session(db, user.id, title="resume")
     db.commit()
     url = f"/api/v1/chat/sessions/{session.id}"
@@ -966,7 +1125,7 @@ def test_parallel_writers_reserve_only_one_run(db, user, monkeypatch):
                     worker_db,
                     session=session,
                     user_message_id=message.id,
-                    model="openai:gpt-5.4-nano",
+                    model="openrouter:openai/gpt-6-luna",
                 )
             )
 
@@ -986,7 +1145,7 @@ def test_run_deadline_closes_stream_without_assistant(
 ):
     import asyncio
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter")
     monkeypatch.setenv("AGENT_RUN_TIMEOUT", "1")
     session = chat_svc.create_main_session(db, user.id, title="slow provider")
     db.commit()

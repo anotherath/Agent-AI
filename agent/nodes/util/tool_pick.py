@@ -1,4 +1,4 @@
-"""Helper chọn đúng một tool + args (LLM structured output + retry)."""
+"""Chọn tên tool và tham số khi sửa một bước của plan."""
 
 from __future__ import annotations
 
@@ -6,163 +6,54 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, create_model
 
-from agent.config import get_tool_select_max_retries
 from agent.errors import ModelOutputError
 from agent.models import get_chat_model
-from agent.nodes.util.prompt_context import evidence
+from agent.nodes.util.prompt_context import recent_history
 from agent.nodes.util.structured_output import invoke_structured
-from agent.prompts.tool_select import (
-    TOOL_RESELECT_USER,
-    TOOL_SELECT_SYSTEM,
-    TOOL_SELECT_USER,
-)
-from agent.state import ToolPick, ToolResult
+from agent.prompts.tool_pick import TOOL_PICK_SYSTEM
+from agent.state import ToolPick
 from agent.tools.registry import (
-    NO_TOOL_NAME,
-    is_no_tool,
     known_tool_names_sorted,
     resolve_tool_name,
-    resolve_tool_select_name,
     tool_catalog_text,
-    tool_select_catalog_text,
-    tool_select_names_sorted,
 )
 from agent.turn_context import turn_context_hint
 
-# Số tin gần nhất đưa vào pick (tránh phình context).
-TOOL_SELECT_HISTORY_LIMIT = 6
 
-
-def _tool_pick_schema(*, allow_no_tool: bool) -> type[BaseModel]:
-    """Schema enum: tool_select (+ no_tool) hoặc rematch plan (chỉ tool thật)."""
-    names = tuple(
-        tool_select_names_sorted() if allow_no_tool else known_tool_names_sorted()
-    )
+def pick_single_tool(query: str, messages: list | None = None) -> ToolPick:
+    names = tuple(known_tool_names_sorted())
     if not names:
-        return ToolPick
+        return ToolPick()
     name_type = Literal[*names]  # type: ignore[valid-type]
-    return create_model(
-        "ToolPickConstrained",
+    schema = create_model(
+        "ReplacementTool",
         tool_name=(name_type, ...),
         tool_args=(dict[str, Any], Field(default_factory=dict)),
-        reason=(str, ""),
-        __base__=BaseModel,
+        __base__=ToolPick,
     )
+    model = get_chat_model().with_structured_output(schema)
+    chat = [
+        {
+            "role": "system",
+            "content": TOOL_PICK_SYSTEM.format(
+                tool_catalog=tool_catalog_text(),
+                turn_context=turn_context_hint(),
+            ),
+        },
+        *recent_history(messages),
+        {"role": "user", "content": query},
+    ]
 
+    def parse(result: Any) -> ToolPick:
+        if isinstance(result, BaseModel):
+            result = result.model_dump()
+        pick = ToolPick.model_validate(result)
+        name = resolve_tool_name(pick.tool_name)
+        if name is None:
+            raise ValueError("Tên tool nằm ngoài registry.")
+        return pick.model_copy(update={"tool_name": name})
 
-def _format_recent_messages(messages: list | None, *, limit: int) -> str:
-    if not messages:
-        return "(không có)"
-    tail = list(messages)[-max(1, limit) :]
-    lines: list[str] = []
-    for msg in tail:
-        if not isinstance(msg, dict):
-            continue
-        role = str(msg.get("role") or "").strip() or "?"
-        content = str(msg.get("content") or "").strip()
-        if not content:
-            continue
-        if len(content) > 500:
-            content = content[:500] + "…"
-        lines.append(f"- {role}: {content}")
-    return "\n".join(lines) if lines else "(không có)"
-
-
-def _parse_pick(result: Any) -> ToolPick:
-    if isinstance(result, ToolPick):
-        return result
-    if isinstance(result, BaseModel):
-        result = result.model_dump()
-    return ToolPick.model_validate(result)
-
-
-def pick_single_tool(
-    query: str,
-    messages: list | None = None,
-    *,
-    history_limit: int = TOOL_SELECT_HISTORY_LIMIT,
-    allow_no_tool: bool = True,
-    failed_tool: ToolResult | None = None,
-) -> ToolPick:
-    """Chọn 1 tool. allow_no_tool=True chỉ cho tool_select; rematch plan → False."""
-    schema = _tool_pick_schema(allow_no_tool=allow_no_tool)
-    llm = get_chat_model().with_structured_output(schema)
-    if allow_no_tool:
-        allowed = ", ".join(tool_select_names_sorted()) or "(không có)"
-        catalog = tool_select_catalog_text()
-    else:
-        allowed = ", ".join(known_tool_names_sorted()) or "(không có)"
-        catalog = tool_catalog_text()
-    system = TOOL_SELECT_SYSTEM.format(tool_catalog=catalog) + turn_context_hint()
-    user = TOOL_SELECT_USER.format(
-        query=query,
-        recent_messages=_format_recent_messages(messages, limit=history_limit),
-    )
-    if failed_tool is not None:
-        failure = {
-            **failed_tool,
-            "result": {
-                "args": failed_tool.get("args"),
-                "error": failed_tool.get("result"),
-            },
-        }
-        user += TOOL_RESELECT_USER.format(failed_tool=evidence([failure]))
-    max_retries = get_tool_select_max_retries()
-
-    def _accept(picked: ToolPick) -> ToolPick | None:
-        if allow_no_tool:
-            resolved = resolve_tool_select_name(picked.tool_name)
-            if resolved is None:
-                return None
-            if is_no_tool(resolved):
-                return ToolPick(
-                    tool_name=NO_TOOL_NAME,
-                    tool_args={},
-                    reason=picked.reason or "no_tool",
-                )
-            return ToolPick(
-                tool_name=resolved,
-                tool_args=picked.tool_args or {},
-                reason=picked.reason or "",
-            )
-        resolved = resolve_tool_name(picked.tool_name)
-        if resolved is None:
-            return None
-        return ToolPick(
-            tool_name=resolved,
-            tool_args=picked.tool_args or {},
-            reason=picked.reason or "",
-        )
-
-    bad = "(trống)"
-    prompt = user
-    for _ in range(max_retries + 1):
-        try:
-            picked = invoke_structured(
-                llm,
-                [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-                _parse_pick,
-            )
-        except ModelOutputError:
-            picked = ToolPick()
-        accepted = _accept(picked)
-        if accepted is not None:
-            return accepted
-        bad = picked.tool_name.strip() or "(trống)"
-        prompt = (
-            f"{user}\n\n"
-            f"Lỗi: tool_name không hợp lệ hoặc trống. "
-            f"Bắt buộc chọn đúng một tên trong: {allowed}."
-        )
-
-    return ToolPick(
-        tool_name="",
-        tool_args={},
-        reason=f"pick_invalid_name:{bad}",
-    )
-
-
-__all__ = ["pick_single_tool", "TOOL_SELECT_HISTORY_LIMIT"]
+    try:
+        return invoke_structured(model, chat, parse)
+    except ModelOutputError:
+        return ToolPick()

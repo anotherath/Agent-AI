@@ -2,7 +2,7 @@
 
 [Kiến trúc agent](./agent-architecture.md) · [Nodes hiện tại](./nodes.md) · [Luồng SSE](../../product/domain-architecture.md)
 
-Input guard và output guard là thiết kế mở rộng. Graph đang chạy bắt đầu từ `orchestrator` và kết thúc sau `generate`. Lớp HTTP kiểm tra auth, quyền truy cập và schema request. Registry cùng schema kiểm tra tên tool và tham số khi agent thực thi.
+Input guard và output guard là thiết kế mở rộng. Graph đang chạy bắt đầu từ `orchestrator` và kết thúc khi `generate` trả câu trả lời. Lớp HTTP kiểm tra auth, quyền truy cập và schema request. Registry cùng schema kiểm tra tên tool và tham số khi agent thực thi.
 
 ## Điểm tích hợp dự kiến
 

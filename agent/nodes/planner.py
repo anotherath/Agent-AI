@@ -1,128 +1,111 @@
-"""Node planner — LLM lập plan[] chi tiết."""
+"""Node planner lập kế hoạch tool hoặc thay một bước thực thi lỗi."""
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import json
+from typing import Any
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field
 
 from agent.errors import ModelOutputError
 from agent.models import get_chat_model
-from agent.nodes.util.prompt_context import evidence
+from agent.nodes.util.prompt_context import evidence, recent_history
 from agent.nodes.util.run_budget import plan_limit
 from agent.nodes.util.structured_output import invoke_structured
-from agent.prompts.planner import PLANNER_SYSTEM, PLANNER_USER
-from agent.state import AgentState, PlanStep
-from agent.tools.registry import (
-    known_tool_names_sorted,
-    sanitize_plan_steps,
-    tool_catalog_text,
-    tool_result_paths_text,
+from agent.prompts.planner import (
+    PLANNER_REPLACEMENT_USER,
+    PLANNER_RETRY_USER,
+    PLANNER_SYSTEM,
+    PLANNER_USER,
 )
+from agent.state import AgentState, PlanStep
+from agent.tools.registry import tool_catalog_text, tool_result_paths_text
 from agent.turn_context import turn_context_hint
 
 
 class PlanOutput(BaseModel):
+    reason: str = Field(min_length=1)
     steps: list[PlanStep]
 
 
-def _plan_output_schema() -> type[BaseModel]:
-    """PlanOutput với tool_name ∈ registry (enum động) trên mỗi bước."""
-    names = tuple(known_tool_names_sorted())
-    if not names:
-        return PlanOutput
-    name_type = Literal[*names]  # type: ignore[valid-type]
-    step_model = create_model(
-        "PlanStepConstrained",
-        tool_name=(name_type, ...),
-        tool_args=(dict[str, Any], Field(default_factory=dict)),
-        purpose=(str, ""),
-        __base__=BaseModel,
-    )
-    return create_model(
-        "PlanOutputConstrained",
-        steps=(list[step_model], ...),
-        __base__=BaseModel,
-    )
-
-
-def _parse_steps(result: Any) -> list[PlanStep]:
-    if isinstance(result, PlanOutput):
-        return list(result.steps)[: plan_limit()]
-    if isinstance(result, BaseModel):
-        data = result.model_dump()
-        return PlanOutput.model_validate(data).steps[: plan_limit()]
-    return PlanOutput.model_validate(result).steps[: plan_limit()]
-
-
-def _steps_need_rematch(steps: list[PlanStep]) -> bool:
-    return any(not (s.tool_name or "").strip() for s in steps)
-
-
-def _invalid_step_hints(steps: list[PlanStep]) -> str:
-    hints: list[str] = []
-    for i, step in enumerate(steps):
-        if (step.tool_name or "").strip():
-            continue
-        purpose = (step.purpose or "").strip() or "(không có purpose)"
-        hints.append(f"  - step{i}: {purpose}")
-    return "\n".join(hints) if hints else "  - (không rõ)"
+def _parse_plan(result: Any, *, replacing: bool) -> PlanOutput:
+    output = PlanOutput.model_validate(result)
+    output.reason = output.reason.strip()
+    if not output.reason:
+        raise ValueError("Cần có reason.")
+    if replacing and len(output.steps) != 1:
+        raise ValueError("Cần đúng một bước thay thế.")
+    output.steps = output.steps[: plan_limit()]
+    return output
 
 
 def planner_node(state: AgentState) -> dict[str, Any]:
-    query = state.get("query") or ""
-    route = state.get("route")
-    route_hint = ""
-    if route is not None:
-        route_hint = route.model_dump_json()
-
-    schema = _plan_output_schema()
-    llm = get_chat_model().with_structured_output(schema)
+    results = state.get("tool_results") or []
+    failure = state.get("failed_tool")
+    review = state.get("review")
+    plan = list(state.get("plan") or [])
+    index = state.get("step_index", 0)
     system = (
         PLANNER_SYSTEM.format(
-            tool_catalog=tool_catalog_text(),
-            tool_result_paths=tool_result_paths_text(),
+            tool_catalog=tool_catalog_text(), tool_result_paths=tool_result_paths_text()
         )
         + turn_context_hint()
     )
     user = PLANNER_USER.format(
-        query=query,
-        route_hint=route_hint or "(không)",
-        tool_results=evidence(state.get("tool_results") or []),
+        query=state.get("query") or "",
+        tool_results=evidence(results),
+        next_index=len(results),
+        review_reason=review.reason if review else "(không)",
+        max_steps=plan_limit(),
     )
-    allowed = ", ".join(known_tool_names_sorted()) or "(không có)"
-
+    if failure is not None:
+        failure_context = {
+            "step": failure["step"],
+            "tool": failure["tool"],
+            "code": failure.get("code"),
+            "error": evidence([failure], limit=2200),
+            "args": failure.get("args") or {},
+            "purpose": plan[index].purpose,
+        }
+        failure_json = json.dumps(failure_context, ensure_ascii=False, default=str)
+        remaining_json = json.dumps(
+            [step.model_dump() for step in plan[index + 1 :]],
+            ensure_ascii=False,
+            default=str,
+        )
+        user += PLANNER_REPLACEMENT_USER.format(
+            failed_step=failure_json[:5000],
+            remaining_steps=remaining_json[:4000],
+        )
     chat = [
         {"role": "system", "content": system},
+        *recent_history(state.get("messages"), 6000),
         {"role": "user", "content": user},
     ]
+    model = get_chat_model().with_structured_output(PlanOutput)
+
+    def parse(result: Any) -> PlanOutput:
+        return _parse_plan(result, replacing=failure is not None)
+
     try:
-        steps = sanitize_plan_steps(invoke_structured(llm, chat, _parse_steps))
+        output = invoke_structured(model, chat, parse)
     except ModelOutputError:
-        steps = None
-
-    if steps is None or _steps_need_rematch(steps):
-        hint = (
-            "Lần trước chưa trả JSON với danh sách steps hợp lệ."
-            if steps is None
-            else f"Các bước có tool_name không hợp lệ:\n{_invalid_step_hints(steps)}"
+        output = invoke_structured(
+            model,
+            [
+                *chat,
+                {"role": "user", "content": PLANNER_RETRY_USER},
+            ],
+            parse,
         )
-        corrected = [
-            *chat,
-            {"role": "user", "content": f"{hint}\nChỉ chọn tên tool trong: {allowed}."},
-        ]
-        try:
-            steps = sanitize_plan_steps(invoke_structured(llm, corrected, _parse_steps))
-        except ModelOutputError:
-            if steps is None:
-                raise
-            # Giữ các bước dùng được, plan_execution sẽ sửa các bước còn lỗi.
 
+    if failure is not None:
+        plan[index] = output.steps[0]
+        return {"plan": plan, "plan_reason": output.reason, "failed_tool": None}
     return {
-        "plan": steps,
+        "plan": output.steps,
+        "plan_reason": output.reason,
         "step_index": 0,
-        "after_tool_next": "gather_review",
+        "tool_reselect_count": 0,
+        "execution_status": "success",
     }
-
-
-__all__ = ["planner_node"]

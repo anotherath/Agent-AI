@@ -19,16 +19,6 @@ class ModelProviderError(AgentError):
     detail = "Dịch vụ model không thể hoàn thành yêu cầu."
 
 
-class DecisionModelConfigurationError(AgentError):
-    code = "decision_model_not_configured"
-    detail = "Backend cần cấu hình OPENROUTER_DECISION_MODEL cho agent."
-
-
-class InvalidDecisionConfidenceThresholdError(AgentError):
-    code = "invalid_decision_confidence_threshold"
-    detail = "OPENROUTER_DECISION_CONFIDENCE_THRESHOLD phải là số hữu hạn từ 0 đến 1."
-
-
 class EmptyAnswerError(AgentError):
     code = "empty_answer"
     detail = "Model không trả về câu trả lời."

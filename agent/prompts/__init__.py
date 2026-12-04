@@ -1,1 +1,1 @@
-"""Prompt / rubric templates cho routing + generate."""
+"""Mẫu prompt cho lập kế hoạch, dùng tool và trả lời."""

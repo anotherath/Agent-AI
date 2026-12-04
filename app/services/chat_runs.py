@@ -10,23 +10,25 @@ from dataclasses import dataclass
 from time import monotonic
 from uuid import UUID, uuid4
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
 from agent.errors import AgentError, EmptyAnswerError
+from agent.models import llm_model_scope
+from agent.nodes.util.run_budget import RunTimeout, budget_scope
+from agent.reasoning import Reasoning
 from agent.turn_context import TurnContext
+from app.db.models import ChatRunRecord, ChatSession, Message, User
 from app.db.session import SessionLocal
+from app.schemas.chat import ChatLastUsed
 from app.schemas.chat_context import ContextAck
+from app.services import chat_run_store as store
+from app.services import chat_sessions as chat_svc
+from app.services.agent_run import iter_agent_events
 from app.services.chat_context import context_snapshot
 from app.services.errors import ConflictError, NotFoundError
 from app.services.messages import add_message, messages_to_agent_history
 from app.services.selection_directives import expand_selection_directives
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
-
-from agent.models import llm_model_scope
-from agent.nodes.util.run_budget import RunTimeout, budget_scope
-from app.db.models import ChatRunRecord, ChatSession, Message, User
-from app.services import chat_run_store as store
-from app.services import chat_sessions as chat_svc
-from app.services.agent_run import iter_agent_events
 from app.services.session_title import generate_session_title, should_autotitle
 
 logger = logging.getLogger(__name__)
@@ -40,7 +42,7 @@ class ChatRun:
     user_id: UUID
     user_message_id: UUID
     owner: UUID
-    model: str
+    last_used: ChatLastUsed
     context_ack: ContextAck | None = None
     turn_context: TurnContext | None = None
     browser_context_id: str | None = None
@@ -92,19 +94,21 @@ async def start_chat_run(
     session: ChatSession,
     user_message_id: UUID,
     model: str,
+    reasoning: Reasoning | None = None,
     context_ack: ContextAck | None = None,
     turn_context: TurnContext | None = None,
     browser_context_id: str | None = None,
 ) -> UUID:
     # The API locks the session before writing or editing the user message.
     ensure_session_idle(db, session)
+    used_at = store.clock(db)
     run = ChatRun(
         uuid4(),
         session.id,
         session.user_id,
         user_message_id,
         uuid4(),
-        model,
+        last_used=ChatLastUsed(model=model, reasoning=reasoning, used_at=used_at),
         context_ack=context_ack,
         turn_context=turn_context,
         browser_context_id=browser_context_id,
@@ -117,11 +121,12 @@ async def start_chat_run(
             user_message_id=run.user_message_id,
             owner=run.owner,
             status="running",
-            lease_until=store.clock(db) + store.LEASE,
+            lease_until=used_at + store.LEASE,
         )
     )
     session.run_status = "running"
     session.active_run_id = run.run_id
+    session.last_used = run.last_used.model_dump(mode="json")
     db.commit()
     _background(_execute_run(run))
     return run.run_id
@@ -169,12 +174,19 @@ def _complete(
         if error is not None:
             store.append_event(db, row, "error", {**error, "run_id": str(row.id)})
         else:
+            metadata = {
+                "run_id": str(row.id),
+                "steps": steps,
+                "model": run.last_used.model,
+            }
+            if run.last_used.reasoning is not None:
+                metadata["reasoning"] = run.last_used.reasoning.model_dump()
             assistant = add_message(
                 db,
                 session,
                 role="assistant",
                 content=content,
-                metadata={"run_id": str(row.id), "steps": steps, "model": run.model},
+                metadata=metadata,
                 parent_message_id=run.user_message_id,
             )
             store.append_event(
@@ -222,7 +234,7 @@ def _save_title(run: ChatRun, title: str) -> None:
 
 async def _update_title(run: ChatRun, query: str) -> None:
     try:
-        with llm_model_scope(run.model):
+        with llm_model_scope(run.last_used.model):
             title = await asyncio.to_thread(generate_session_title, query)
         await asyncio.to_thread(_save_title, run, title)
     except Exception as exc:
@@ -239,7 +251,8 @@ async def _produce(
             history=history,
             run_id=str(run.run_id),
             session_id=str(run.session_id),
-            model=run.model,
+            model=run.last_used.model,
+            reasoning=run.last_used.reasoning,
             turn_context=turn,
         )
         async with aclosing(stream):
@@ -343,6 +356,7 @@ async def _execute_run(run: ChatRun) -> None:
                             "run_id": str(run.run_id),
                             "session_id": str(run.session_id),
                             "user_message_id": str(run.user_message_id),
+                            "last_used": run.last_used.model_dump(mode="json"),
                             "chat_context": {
                                 "timezone": turn.timezone,
                                 "location_enabled": location_enabled,

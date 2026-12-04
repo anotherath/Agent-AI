@@ -49,11 +49,7 @@ def _dig(obj: Any, path: str) -> Any:
 def _result_for_step(tool_results: list[ToolResult], step: int) -> Any:
     for entry in tool_results:
         if entry.get("step") == step:
-            if (
-                entry.get("ok") is False
-                or entry.get("skipped")
-                or entry.get("tool") == "no_tool"
-            ):
+            if entry.get("ok") is False or entry.get("skipped"):
                 raise FailedStepError(f"Bước $step{step} không có kết quả thành công")
             return _parse_result(entry.get("result"))
     raise StepReferenceError(f"Chưa có kết quả cho bước $step{step}")

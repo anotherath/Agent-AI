@@ -25,24 +25,16 @@ Tạo `.env` từ [mẫu cấu hình](.env.example) và điền các khóa cho t
 | Cấu hình | Vai trò |
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Đăng nhập Google |
-| `OPENAI_API_KEY` | Model chat OpenAI trực tiếp, mặc định `openai:gpt-5.4-nano` |
-| `OPENROUTER_API_KEY` | OpenRouter Decisions và các model chat OpenRouter trong [catalog](config/llm_providers.yaml) |
-| `OPENROUTER_DECISION_MODEL` | ID model Choice do backend chọn |
+| `OPENROUTER_API_KEY` | Các model chat OpenRouter trong [catalog](config/llm_providers.yaml) |
 | `TAVILY_API_KEY` | Bật tìm kiếm web và đọc URL qua Tavily |
 
-Khi gọi API chat chỉ với khóa OpenRouter, gửi kèm ID `model` OpenRouter, ví dụ `openrouter:qwen/qwen3.8-flash`.
+Catalog mặc định gồm GPT-6 Luna, Claude Haiku 5.5, Nemotron 3.5 Super VL (Free) và Nemotron 3.5 Lightning (Free). GPT-6 Luna là model chat mặc định. Để chọn model khác, gửi ID `model` trả về từ `GET /api/v1/models`. Catalog tùy chỉnh qua `LLM_PROVIDERS_FILE` cũng dùng provider `openrouter`.
 
-Backend gọi OpenRouter Decisions API cho các bước định tuyến và review dùng model. Ví dụ cấu hình một model hỗ trợ Choice.
-
-```dotenv
-OPENROUTER_DECISION_MODEL=google/gemini-decision-1
-```
-
-Khi Decisions API lỗi, trả kết quả không hợp lệ hoặc trả confidence thấp hơn `OPENROUTER_DECISION_CONFIDENCE_THRESHOLD` (mặc định `0.65`), backend mới gọi LLM dự phòng. Backend ưu tiên model OpenRouter có khóa đầu tiên trong catalog cho luồng dự phòng, rồi đến model mặc định hoặc model khả dụng đầu tiên. Backend báo lỗi cấu hình khi thiếu ID, thiếu khóa hoặc ngưỡng nhận giá trị ngoài khoảng hữu hạn từ `0` đến `1`. [Danh sách Decision Models](https://openrouter.ai/models?output_modalities=decisions)
+Planner, review và bước viết câu trả lời dùng cùng model và cấu hình suy luận của lượt chat. `GET /api/v1/models` trả về các mức effort và tùy chọn suy luận mà từng model hỗ trợ. Khi gửi chat, có thể truyền `reasoning` với một trong ba trường `effort`, `enabled` hoặc `max_tokens` nếu model hỗ trợ. Khi tạo lại với cùng model, bỏ trường `reasoning` để dùng lựa chọn của lượt gốc, hoặc gửi `null` để dùng mặc định của app. [Luồng planner và review](docs/architecture/agent/planning-review.md)
 
 API mặc định chỉ lắng nghe trên loopback của máy host. Nếu cổng `8000` đã được dùng, đặt `API_PORT` trong `.env` và cập nhật cổng trong `GOOGLE_REDIRECT_URI` cũng như URI callback đăng ký với Google nếu dùng OAuth.
 
-`TOOL_RESELECT_MAX_RETRIES` đặt số lần chọn lại sau lỗi thực thi trong nhánh một tool, mặc định `1`. Đặt `0` để chuyển thẳng sang trả lời sau lỗi. Backend giới hạn thời gian của lượt, số vòng review, số bước mỗi plan và số lần retry. [Các node và giới hạn](docs/architecture/agent/nodes.md)
+Orchestrator dùng Decider nếu confidence vượt ngưỡng, rồi dùng model chat của lượt khi cần fallback. Model Decider, ngưỡng và timeout được đặt trong `.env`. Review đánh giá cả kết quả thành công lẫn lỗi. `TOOL_RESELECT_MAX_RETRIES` đặt số lần thay mỗi bước sau lỗi thực thi, mặc định `1`. Đặt `0` để review bỏ phương án thay tại chỗ. [Các node và giới hạn](docs/architecture/agent/nodes.md)
 
 ## Dữ liệu vị trí trong chat
 

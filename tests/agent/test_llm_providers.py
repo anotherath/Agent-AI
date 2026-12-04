@@ -21,11 +21,11 @@ def test_load_yaml_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     yaml_path = tmp_path / "providers.yaml"
     yaml_path.write_text(
         """
-default_model: a:m1
+default_model: openrouter:m1
 providers:
-  a:
-    label: Alpha
-    base_url: https://a.example/v1
+  openrouter:
+    label: OpenRouter
+    base_url: https://openrouter.ai/api/v1/
     credentials:
       - id: main
         api_key_env: KEY_A
@@ -34,15 +34,14 @@ providers:
             label: Model One
           - id: m2
             label: Model Two
-  b:
-    label: Beta
-    base_url: https://b.example/v1
-    credentials:
-      - id: main
+            supports_reasoning_budget: true
+            suggested_reasoning_budget: 1024
+            max_completion_tokens: 4096
+      - id: secondary
         api_key_env: KEY_B
         models:
-          - id: m1
-            label: Beta One
+          - id: m3
+            label: Model Three
             reasoning_effort: "none"
 """,
         encoding="utf-8",
@@ -53,24 +52,28 @@ providers:
 
     public = lp.list_public_models()
     ids = {m.id for m in public}
-    assert ids == {"a:m1", "a:m2", "b:m1"}
-    assert lp.default_model_id() == "a:m1"
-    assert any(m.is_default for m in public if m.id == "a:m1")
+    assert ids == {"openrouter:m1", "openrouter:m2", "openrouter:m3"}
+    assert lp.default_model_id() == "openrouter:m1"
+    assert any(m.is_default for m in public if m.id == "openrouter:m1")
+    custom = next(m for m in public if m.id == "openrouter:m2")
+    assert custom.reasoning.supports_reasoning_budget
+    assert custom.reasoning.suggested_reasoning_budget == 1024
+    assert custom.reasoning.max_completion_tokens == 4096
 
-    resolved = lp.resolve_model("b:m1")
-    assert resolved.upstream_model == "m1"
-    assert resolved.base_url == "https://b.example/v1"
+    resolved = lp.resolve_model("openrouter:m3")
+    assert resolved.upstream_model == "m3"
+    assert resolved.base_url == "https://openrouter.ai/api/v1"
     assert resolved.api_key == "sk-b"
-    assert resolved.provider_label == "Beta"
+    assert resolved.provider_label == "OpenRouter"
     assert resolved.reasoning_effort == "none"
 
     defaulted = lp.resolve_model(None)
-    assert defaulted.catalog_id == "a:m1"
+    assert defaulted.catalog_id == "openrouter:m1"
     assert defaulted.api_key == "sk-a"
     assert defaulted.reasoning_effort is None
 
     with pytest.raises(UnknownModelError):
-        lp.resolve_model("a:unknown")
+        lp.resolve_model("openrouter:unknown")
 
 
 def test_duplicate_model_first_credential_wins(
@@ -79,11 +82,9 @@ def test_duplicate_model_first_credential_wins(
     yaml_path = tmp_path / "providers.yaml"
     yaml_path.write_text(
         """
-default_model: p:x
+default_model: openrouter:x
 providers:
-  p:
-    label: P
-    base_url: https://p.example/v1
+  openrouter:
     credentials:
       - id: first
         api_key_env: KEY_FIRST
@@ -102,23 +103,44 @@ providers:
     monkeypatch.setenv("KEY_FIRST", "sk-first")
     monkeypatch.setenv("KEY_SECOND", "sk-second")
 
-    resolved = lp.resolve_model("p:x")
+    resolved = lp.resolve_model("openrouter:x")
+    assert resolved.base_url == "https://openrouter.ai/api/v1"
     assert resolved.credential_id == "first"
     assert resolved.api_key == "sk-first"
     assert len(lp.list_public_models()) == 1
 
 
-def test_legacy_fallback_without_file(
+def test_missing_catalog_raises_configuration_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     missing = tmp_path / "nope.yaml"
     monkeypatch.setenv("LLM_PROVIDERS_FILE", str(missing))
-    monkeypatch.setenv("OPENAI_MODEL", "gpt-legacy")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://legacy.example/v1")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-legacy")
+    with pytest.raises(FileNotFoundError):
+        lp.resolve_model()
 
-    assert lp.default_model_id() == "default:gpt-legacy"
-    resolved = lp.resolve_model(None)
-    assert resolved.upstream_model == "gpt-legacy"
-    assert resolved.base_url == "https://legacy.example/v1"
-    assert resolved.api_key == "sk-legacy"
+
+@pytest.mark.parametrize(
+    "provider,base_url,error",
+    [
+        ("openai", "https://api.openai.com/v1", "only 'openrouter'"),
+        ("openrouter", "https://api.openai.com/v1", "base_url must be"),
+    ],
+)
+def test_catalog_requires_openrouter(tmp_path, monkeypatch, provider, base_url, error):
+    path = tmp_path / "providers.yaml"
+    path.write_text(
+        f"""
+providers:
+  {provider}:
+    base_url: {base_url}
+    credentials:
+      - id: default
+        api_key_env: OPENROUTER_API_KEY
+        models:
+          - id: m1
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LLM_PROVIDERS_FILE", str(path))
+    with pytest.raises(ValueError, match=error):
+        lp.list_public_models()

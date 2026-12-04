@@ -2,6 +2,15 @@
 
 import json
 
+from agent.state import AgentState, ToolResult
+
+
+def execution_evidence(state: AgentState) -> list[ToolResult]:
+    """Kèm lỗi đang chờ thay bước mà không thay đổi chỉ số tham chiếu."""
+    results = state.get("tool_results") or []
+    failure = state.get("failed_tool")
+    return [*results, failure] if failure is not None else results
+
 
 def _clip(text: str, limit: int, *, tail: bool = False) -> str:
     # Giới hạn byte là cận trên bảo thủ cho tokenizer tách theo byte.

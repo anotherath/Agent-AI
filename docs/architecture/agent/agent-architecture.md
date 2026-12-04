@@ -1,41 +1,29 @@
-# Kiến trúc Agent (LangGraph)
+# Kiến trúc agent
 
-Graph hiện tại có ba nhánh `direct`, `single_tool` và `multi_plan`. FastAPI gọi graph với lịch sử hội thoại, model chat đã xác thực và snapshot ngữ cảnh của lượt. [Graph](../../../agent/graph.py) · [Kiến trúc dự án](../architecture.md)
+FastAPI truyền lịch sử hội thoại, model chat đã xác thực và snapshot ngữ cảnh của lượt vào LangGraph. [Graph](../../../agent/graph.py) · [Kiến trúc dự án](../architecture.md)
 
 ```mermaid
 flowchart TD
   START([START]) --> O["orchestrator"]
-  O -->|direct| G["generate"]
-  O -->|single_tool| S["tool_select"]
-  O -->|multi_plan| P["planner"]
-  S --> E["tool_execution"]
-  E -->|lỗi và còn lượt chọn lại| S
-  E -->|xong nhánh ban đầu hoặc dừng thử| G
-  E -->|thành công với tool bổ sung| R["gather_review"]
+  O -->|trả lời ngay| G["generate"]
+  O -->|cần tool| P["planner"]
   P --> X["plan_execution"]
-  X --> R
-  R -->|generate hoặc hết vòng review| G
-  R -->|single_tool| S
-  R -->|multi_plan| P
+  X -->|kết quả hoặc lỗi| R["gather_review"]
+  R -->|cần bổ sung hoặc thay bước lỗi| P
+  R -->|đủ dữ liệu hoặc hết vòng| G
   G --> END([END])
 ```
 
-## Model và công cụ
+Orchestrator ưu tiên Perplexity Decider trên OpenRouter và chuyển sang model chat của phiên khi lỗi hoặc confidence không vượt ngưỡng. Planner, review và generate dùng model chat của phiên. Nếu snapshot đã có giờ hiện tại, orchestrator có thể đưa yêu cầu thẳng đến generate. [Catalog](../../../config/llm_providers.yaml) · [Luồng định tuyến và review](./planning-review.md)
 
-- `orchestrator` dùng OpenRouter Decisions để chọn nhánh; `gather_review` dùng cùng model để đánh giá dữ liệu sau plan. Quy tắc cục bộ có thể xử lý trước một số câu hỏi về giờ hiện tại hoặc thời tiết địa phương khi có snapshot phù hợp. [Định tuyến](./routing-decisions.md) · [Quy tắc ngữ cảnh](../../../agent/nodes/util/context_routing.py)
-- Backend dùng một LLM dự phòng khi Decisions API lỗi, trả kết quả không hợp lệ hoặc confidence thấp. Catalog chat điều khiển model cho chọn tool, lập kế hoạch, sửa tham số và viết câu trả lời. Model dự phòng ra quyết định do backend chọn. [Catalog](../../../config/llm_providers.yaml) · [Luồng dự phòng](../../../agent/routing/llm_fallback.py)
-- Khi một tool đơn lẻ lỗi, agent truyền thông tin lần gọi lỗi vào `tool_select` và chọn lại theo `TOOL_RESELECT_MAX_RETRIES`. Nhánh plan xử lý lỗi và lưu kết quả theo từng bước, rồi đánh dấu các bước có phụ thuộc đã lỗi là bỏ qua. [Các node](./nodes.md) · [Thực thi plan](./plan-execute.md)
-- Backend giới hạn thời gian toàn lượt, thời gian từng model call, vòng review, bước trong mỗi plan và số lần sửa/chọn lại. Số lần gọi model và tool được ghi vào log. [Cấu hình mẫu](../../../.env.example) · [Quản lý thời gian](../../../agent/nodes/util/run_budget.py)
-
-## Tài liệu thành phần
+Backend giới hạn timeout toàn lượt, timeout model, vòng review, bước trong mỗi plan và số lần sửa hoặc chọn lại. Số lần gọi model và tool được ghi vào log. [Cấu hình mẫu](../../../.env.example) · [Quản lý thời gian](../../../agent/nodes/util/run_budget.py)
 
 | Tài liệu | Nội dung |
 |---|---|
-| [Định tuyến](./routing-decisions.md) | Decisions API, confidence, LLM dự phòng |
-| [Nodes và cạnh](./nodes.md) | Nhánh hiện hành và đầu ra từng node |
-| [Agent state](./state.md) | Schema, kết quả tool và state mỗi lượt |
-| [Thực thi plan](./plan-execute.md) | Ràng buộc plan, tham chiếu bước và review |
-| [Tools](./tools.md) | Registry, tính sẵn có và quy ước thêm tool |
-| [Generate và RAG](./generate-and-rag-ports.md) | Sinh phản hồi hiện tại và thiết kế retrieve/rerank |
+| [Các node](./nodes.md) | Input, output và giới hạn của graph |
+| [State](./state.md) | Dữ liệu giữa các node |
+| [Thực thi plan](./plan-execute.md) | Tham chiếu, sửa và chọn lại bước |
+| [Tool registry](./tools.md) | Catalog tool và cách đăng ký |
+| [Generate và RAG](./generate-and-rag-ports.md) | Sinh phản hồi và thiết kế retrieve/rerank |
 | [Guardrails](./guardrails.md) | Thiết kế mở rộng cho kiểm tra input/output |
-| [Kiểm thử và vận hành](./agent-review-spec.md) | Hành vi đã triển khai và nhóm kiểm thử tương ứng |
+| [Rà soát và kiểm thử](./agent-review-spec.md) | Hành vi runtime và cách chạy test |

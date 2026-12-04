@@ -26,6 +26,7 @@ def list_models(
             label=m.label,
             is_default=m.is_default,
             available=is_model_available(m.id),
+            **m.reasoning.model_dump(),
         )
         for m in list_public_models()
     ]

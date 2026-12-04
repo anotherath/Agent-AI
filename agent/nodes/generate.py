@@ -10,9 +10,14 @@ from openai import APIError
 
 from agent.errors import ModelProviderError
 from agent.models import get_chat_model, resolve_generate_max_tokens
-from agent.nodes.util.prompt_context import evidence, recent_history
+from agent.nodes.util.prompt_context import evidence, execution_evidence, recent_history
 from agent.nodes.util.run_budget import call_timeout, charge_model
-from agent.prompts.generate import GENERATE_SYSTEM, GENERATE_USER
+from agent.prompts.generate import (
+    GENERATE_FAILED_STEPS_SYSTEM,
+    GENERATE_SYSTEM,
+    GENERATE_USER,
+    GENERATE_WEB_UNAVAILABLE_SYSTEM,
+)
 from agent.state import AgentState
 from agent.tools.registry import known_tool_names
 from agent.turn_context import turn_context_hint
@@ -41,7 +46,7 @@ def build_generate_messages(
     max_tokens: int,
 ) -> list[dict[str, str]]:
     query = state.get("query") or ""
-    tool_results = state.get("tool_results") or []
+    tool_results = execution_evidence(state)
     documents = state.get("documents") or []
     user = GENERATE_USER.format(
         query=query,
@@ -49,11 +54,10 @@ def build_generate_messages(
         documents=json.dumps(documents, ensure_ascii=False, default=str),
     )
     system = GENERATE_SYSTEM.format(max_tokens=max_tokens) + turn_context_hint()
+    if any(result.get("ok") is False for result in tool_results):
+        system += GENERATE_FAILED_STEPS_SYSTEM
     if "tavily_search" not in known_tool_names():
-        system += (
-            "\nTìm kiếm web hiện không khả dụng. Nếu câu hỏi cần dữ liệu web "
-            "chưa có trong ngữ cảnh, hãy nêu giới hạn này và chỉ trả phần có căn cứ."
-        )
+        system += GENERATE_WEB_UNAVAILABLE_SYSTEM
     messages: list[dict[str, str]] = [
         {
             "role": "system",

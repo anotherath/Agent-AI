@@ -168,7 +168,8 @@ def test_plan_execution_rematch_missing_required_args() -> None:
     assert out["tool_results"][0]["ok"] is True
 
 
-def test_plan_skips_dependencies_on_failed_steps() -> None:
+def test_plan_skips_dependencies_on_unrepairable_steps(monkeypatch) -> None:
+    monkeypatch.setenv("PLANNER_MAX_RETRIES", "0")
     state = initial_state("Lấy giờ và tính thời điểm ngày mai")
     state["plan"] = [
         PlanStep(tool_name="time_now", tool_args={"timezone": "invalid"}),
@@ -181,7 +182,7 @@ def test_plan_skips_dependencies_on_failed_steps() -> None:
     with patch(
         "agent.nodes.plan_execution.invoke_named_tool",
         side_effect=[
-            {"step": 0, "tool": "time_now", "ok": False, "result": "{}"},
+            {"step": 0, "tool": "time_now", "ok": False, "code": "invalid_tool_args"},
             {"step": 2, "tool": "time_now", "ok": True, "result": "{}"},
         ],
     ) as invoke:

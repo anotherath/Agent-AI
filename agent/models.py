@@ -1,16 +1,16 @@
-"""Factory ChatOpenAI dùng chung (generate, planner, LLM fallback).
+"""Factory ChatOpenAI dùng chung (generate, planner, review).
 
 Env (legacy / chung):
   OPENAI_TEMPERATURE, OPENAI_REASONING_MAX_TOKENS, OPENAI_GENERATE_MAX_TOKENS,
   OPENAI_TOP_P / OPENAI_TOP_K
 
-Provider/model/key: xem agent/llm_providers.py + config/llm_providers.yaml
-(LLM_PROVIDERS_FILE). Fallback OPENAI_API_KEY + OPENAI_BASE_URL + OPENAI_MODEL
-khi chưa có YAML.
+Model và credential OpenRouter: xem config/llm_providers.yaml
+hoặc catalog riêng đặt qua LLM_PROVIDERS_FILE.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,20 +22,24 @@ from langchain_openai import ChatOpenAI
 
 from agent.llm_providers import resolve_model
 from agent.nodes.util.run_budget import call_timeout
+from agent.reasoning import Reasoning
 
 load_dotenv()
 
-DEFAULT_MODEL = "gpt-4o-mini"
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_REASONING_MAX_TOKENS = 1024
 DEFAULT_GENERATE_MAX_TOKENS = 2048
 
 # Model catalog id cho toàn bộ LLM calls trong một agent run.
-_llm_model_ctx: ContextVar[str | None] = ContextVar("llm_catalog_model", default=None)
+_llm_model_ctx: ContextVar[tuple[str | None, Reasoning | None]] = ContextVar(
+    "llm_catalog_model", default=(None, None)
+)
 
 
 @contextmanager
-def llm_model_scope(model: str | None) -> Iterator[None]:
+def llm_model_scope(
+    model: str | None, reasoning: Reasoning | None = None
+) -> Iterator[None]:
     """Gắn catalog model cho get_chat_model() trong scope (một chat turn).
 
     Khôi phục bằng set(previous), không dùng reset(token): scope hay bọc
@@ -43,7 +47,7 @@ def llm_model_scope(model: str | None) -> Iterator[None]:
     \"Token was created in a different Context\".
     """
     previous = _llm_model_ctx.get()
-    _llm_model_ctx.set((model or "").strip() or None)
+    _llm_model_ctx.set(((model or "").strip() or None, reasoning))
     try:
         yield
     finally:
@@ -124,27 +128,27 @@ def _cached_chat_model(
     max_tokens: int,
     top_p: float | None,
     top_k: int | None,
-    reasoning_effort: str | None,
+    reasoning: Reasoning | None,
     timeout: float,
+    event_loop: asyncio.AbstractEventLoop | None,
 ) -> ChatOpenAI:
     kwargs: dict = {
         "model": upstream_model,
+        "base_url": base_url,
         "api_key": api_key,
         "temperature": temperature,
         "max_tokens": max_tokens,
         "timeout": timeout,
         "max_retries": 0,
     }
-    if base_url:
-        kwargs["base_url"] = base_url
     if top_p is not None:
         kwargs["top_p"] = top_p
     if top_k is not None:
         kwargs["model_kwargs"] = {"top_k": top_k}
-    if reasoning_effort is not None:
-        kwargs["reasoning_effort"] = reasoning_effort
-    # catalog_id / credential_id chỉ để phân biệt cache key.
-    _ = (catalog_id, credential_id)
+    if reasoning is not None:
+        kwargs["extra_body"] = {"reasoning": reasoning.model_dump()}
+    # Kết nối async thuộc event loop đã mở nó.
+    _ = (catalog_id, credential_id, event_loop)
     return ChatOpenAI(**kwargs)
 
 
@@ -162,22 +166,37 @@ def get_chat_model(
     Không truyền max_tokens → dùng ngân sách reasoning.
     Node generate phải truyền resolve_generate_max_tokens().
     """
-    catalog_id = (model or "").strip() or _llm_model_ctx.get()
+    scoped_model, scoped_reasoning = _llm_model_ctx.get()
+    explicit_model = (model or "").strip()
+    catalog_id = explicit_model or scoped_model
     resolved = resolve_model(catalog_id)
+    reasoning = resolved.reasoning.default_reasoning
+    if scoped_reasoning is not None and explicit_model in ("", scoped_model):
+        reasoning = scoped_reasoning
+    output_budget = (
+        max_tokens if max_tokens is not None else resolve_reasoning_max_tokens()
+    )
+    if reasoning is not None and reasoning.max_tokens is not None:
+        output_budget += reasoning.max_tokens
+        if resolved.reasoning.max_completion_tokens is not None:
+            output_budget = min(output_budget, resolved.reasoning.max_completion_tokens)
+    try:
+        event_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        event_loop = None
     return _cached_chat_model(
         catalog_id=resolved.catalog_id,
         credential_id=resolved.credential_id,
         upstream_model=resolved.upstream_model,
-        base_url=resolved.base_url or "",
+        base_url=resolved.base_url,
         api_key=resolved.api_key,
         temperature=_temperature(temperature),
-        max_tokens=(
-            max_tokens if max_tokens is not None else resolve_reasoning_max_tokens()
-        ),
+        max_tokens=output_budget,
         top_p=_optional_float("OPENAI_TOP_P", top_p),
         top_k=_optional_int("OPENAI_TOP_K", top_k),
-        reasoning_effort=resolved.reasoning_effort,
+        reasoning=reasoning,
         timeout=call_timeout("model"),
+        event_loop=event_loop,
     )
 
 
@@ -192,7 +211,6 @@ __all__ = [
     "llm_model_scope",
     "resolve_reasoning_max_tokens",
     "resolve_generate_max_tokens",
-    "DEFAULT_MODEL",
     "DEFAULT_REASONING_MAX_TOKENS",
     "DEFAULT_GENERATE_MAX_TOKENS",
 ]

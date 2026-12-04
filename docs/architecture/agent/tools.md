@@ -2,18 +2,19 @@
 
 [Kiến trúc agent](./agent-architecture.md) · [Thực thi plan](./plan-execute.md)
 
-[agent.tools.get_tools()](../../../agent/tools/__init__.py) cung cấp các tool chatbot có thể gọi. [registry.py](../../../agent/tools/registry.py) tra cứu tên chuẩn, dựng catalog cho prompt và chuẩn hóa lựa chọn từ model. `no_tool` là lựa chọn bỏ qua dành cho `tool_select`; graph lưu một bước `skipped` cho lựa chọn này.
+[agent.tools.get_tools()](../../../agent/tools/__init__.py) cung cấp các tool chatbot có thể gọi. [registry.py](../../../agent/tools/registry.py) tra cứu tên chuẩn, dựng catalog cho prompt và chuẩn hóa lựa chọn từ model.
 
 | Nhóm | Công cụ | Điều kiện |
 |---|---|---|
 | `calc/` | `calc_evaluate`, `calc_solve`, `calc_diff`, `calc_integrate`, `calc_percent_change` | Có trong catalog chat |
 | `timeutil/` | `time_now`, `time_convert`, `time_shift` | Có trong catalog chat. `time_now` và `time_shift` dùng snapshot thời gian của lượt khi có. |
 | `search/` | `tavily_search`, `tavily_extract` | Có trong catalog chat khi cấu hình `TAVILY_API_KEY` |
+| `finance/` | `yfinance_news` | Tra tin Yahoo Finance theo mã hoặc chủ đề. Tool trả tiêu đề, URL, nguồn, thời gian đăng và tóm tắt khi có. |
 | `document/` | `document_to_markdown` | Dùng độc lập qua `get_document_tools()` để chuyển file trên filesystem |
 
 ## Thực thi
 
-`tool_execution` gọi một tool theo `ToolPick`. Khi thực thi lỗi, graph quay lại chọn tool theo `TOOL_RESELECT_MAX_RETRIES`. `plan_execution` chạy các bước theo thứ tự, resolve `$stepN.path` và sửa lỗi theo từng bước. Các đường dẫn kết quả được gợi ý cho model nằm trong [result_paths.py](../../../agent/tools/result_paths.py).
+`plan_execution` chạy từng bước, kiểm tra args và resolve `$stepN.path`. Khi một tool thực thi lỗi, review có thể yêu cầu planner thay bước đó theo `TOOL_RESELECT_MAX_RETRIES`. Các path được gợi ý trong [result_paths.py](../../../agent/tools/result_paths.py).
 
 Tavily và tiến trình calculator dùng thời gian còn lại của lượt khi tính timeout. Calculator dùng parser có danh sách phép toán, hàm cho phép và chạy phép tính SymPy trong tiến trình riêng. [Timeout của lượt](../../../agent/nodes/util/run_budget.py) · [Calculator](../../../agent/tools/calc/calculation_process.py)
 

@@ -1,8 +1,7 @@
-"""Catalog LLM: provider → credential (api_key_env) → models.
+"""Catalog model chat OpenRouter và các credential được cấu hình.
 
 Env:
   LLM_PROVIDERS_FILE   path YAML (mặc định config/llm_providers.yaml từ repo root)
-Nếu file thiếu / lỗi → fallback legacy OPENAI_API_KEY + OPENAI_BASE_URL + OPENAI_MODEL.
 """
 
 from __future__ import annotations
@@ -16,12 +15,13 @@ from typing import Any
 import yaml
 from dotenv import load_dotenv
 
+from agent.reasoning import Reasoning, ReasoningOptions
+
 load_dotenv()
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_PROVIDERS_FILE = _REPO_ROOT / "config" / "llm_providers.yaml"
-_LEGACY_PROVIDER_ID = "default"
-_LEGACY_PROVIDER_LABEL = "Default"
+_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,7 @@ class PublicModel:
     provider_label: str
     label: str
     is_default: bool
+    reasoning: ReasoningOptions
 
 
 @dataclass(frozen=True)
@@ -45,21 +46,26 @@ class ResolvedModel:
     credential_id: str
     upstream_model: str
     label: str
-    base_url: str | None
+    base_url: str
     api_key: str
-    reasoning_effort: str | None = None
+    reasoning: ReasoningOptions = ReasoningOptions()
+
+    @property
+    def reasoning_effort(self) -> str | None:
+        default = self.reasoning.default_reasoning
+        return default.effort if default else None
 
 
 @dataclass(frozen=True)
 class _ModelEntry:
     provider_id: str
     provider_label: str
-    base_url: str | None
+    base_url: str
     credential_id: str
     api_key_env: str
     upstream_model: str
     label: str
-    reasoning_effort: str | None = None
+    reasoning: ReasoningOptions
 
 
 @dataclass(frozen=True)
@@ -108,27 +114,45 @@ def _optional_str(data: dict[str, Any], key: str) -> str | None:
     return text or None
 
 
+def _reasoning_options(model: dict[str, Any]) -> ReasoningOptions:
+    fields = ReasoningOptions.model_fields
+    config = {key: model[key] for key in fields if key in model}
+    legacy_effort = _optional_str(model, "reasoning_effort")
+    if legacy_effort is not None:
+        if "default_reasoning" in config:
+            raise ValueError("Set only one of reasoning_effort and default_reasoning")
+        if not config:
+            return ReasoningOptions(default_reasoning=Reasoning(effort=legacy_effort))
+        config["default_reasoning"] = {"effort": legacy_effort}
+    options = ReasoningOptions.model_validate(config)
+    default = options.default_reasoning
+    if default is not None and not options.accepts(default):
+        raise ValueError("default_reasoning must be supported by the model")
+    return options
+
+
 def _load_yaml_catalog(path: Path) -> _Catalog:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: root must be a mapping")
 
     providers = raw.get("providers")
-    if not isinstance(providers, dict) or not providers:
-        raise ValueError(f"{path}: providers must be a non-empty mapping")
+    if not isinstance(providers, dict) or providers.keys() != {"openrouter"}:
+        raise ValueError(f"{path}: providers must contain only 'openrouter'")
 
     by_id: dict[str, _ModelEntry] = {}
     public_rows: list[tuple[str, PublicModel]] = []
 
     for provider_id, pdata in providers.items():
-        if not isinstance(provider_id, str) or not provider_id.strip():
-            raise ValueError(f"{path}: invalid provider id")
-        provider_id = provider_id.strip()
         if not isinstance(pdata, dict):
             raise ValueError(f"{path}: provider {provider_id!r} must be a mapping")
 
         provider_label = _optional_str(pdata, "label") or provider_id
-        base_url = _optional_str(pdata, "base_url")
+        base_url = (_optional_str(pdata, "base_url") or _OPENROUTER_BASE_URL).rstrip(
+            "/"
+        )
+        if base_url != _OPENROUTER_BASE_URL:
+            raise ValueError(f"{path}: base_url must be {_OPENROUTER_BASE_URL}")
         credentials = pdata.get("credentials")
         if not isinstance(credentials, list) or not credentials:
             raise ValueError(
@@ -150,14 +174,13 @@ def _load_yaml_catalog(path: Path) -> _Catalog:
             for m in models:
                 if not isinstance(m, dict):
                     raise ValueError(f"{path}: model entry must be a mapping")
-                mid = _require_str(
-                    m, "id", ctx=f"model under {provider_id}/{cred_id}"
-                )
+                mid = _require_str(m, "id", ctx=f"model under {provider_id}/{cred_id}")
                 label = _optional_str(m, "label") or mid
                 cid = _catalog_id(provider_id, mid)
                 if cid in by_id:
                     # Credential đầu tiên thắng (FE không chọn key).
                     continue
+                reasoning = _reasoning_options(m)
                 by_id[cid] = _ModelEntry(
                     provider_id=provider_id,
                     provider_label=provider_label,
@@ -166,7 +189,7 @@ def _load_yaml_catalog(path: Path) -> _Catalog:
                     api_key_env=api_key_env,
                     upstream_model=mid,
                     label=label,
-                    reasoning_effort=_optional_str(m, "reasoning_effort"),
+                    reasoning=reasoning,
                 )
                 public_rows.append(
                     (
@@ -177,6 +200,7 @@ def _load_yaml_catalog(path: Path) -> _Catalog:
                             provider_label=provider_label,
                             label=label,
                             is_default=False,
+                            reasoning=reasoning,
                         ),
                     )
                 )
@@ -187,9 +211,7 @@ def _load_yaml_catalog(path: Path) -> _Catalog:
     default_raw = _optional_str(raw, "default_model")
     if default_raw:
         if default_raw not in by_id:
-            raise ValueError(
-                f"{path}: default_model={default_raw!r} not in catalog"
-            )
+            raise ValueError(f"{path}: default_model={default_raw!r} not in catalog")
         default_id = default_raw
     else:
         default_id = next(iter(by_id))
@@ -201,44 +223,16 @@ def _load_yaml_catalog(path: Path) -> _Catalog:
             provider_label=pm.provider_label,
             label=pm.label,
             is_default=(pm.id == default_id),
+            reasoning=pm.reasoning,
         )
         for _, pm in public_rows
     )
     return _Catalog(default_id=default_id, by_id=by_id, public=public)
 
 
-def _legacy_catalog() -> _Catalog:
-    """Một provider ảo từ OPENAI_* khi chưa có YAML."""
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
-    base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
-    cid = _catalog_id(_LEGACY_PROVIDER_ID, model)
-    entry = _ModelEntry(
-        provider_id=_LEGACY_PROVIDER_ID,
-        provider_label=_LEGACY_PROVIDER_LABEL,
-        base_url=base_url,
-        credential_id="main",
-        api_key_env="OPENAI_API_KEY",
-        upstream_model=model,
-        label=model,
-    )
-    public = (
-        PublicModel(
-            id=cid,
-            provider=_LEGACY_PROVIDER_ID,
-            provider_label=_LEGACY_PROVIDER_LABEL,
-            label=model,
-            is_default=True,
-        ),
-    )
-    return _Catalog(default_id=cid, by_id={cid: entry}, public=public)
-
-
 @lru_cache(maxsize=1)
 def _get_catalog() -> _Catalog:
-    path = _providers_file()
-    if path.is_file():
-        return _load_yaml_catalog(path)
-    return _legacy_catalog()
+    return _load_yaml_catalog(_providers_file())
 
 
 def clear_llm_providers_cache() -> None:
@@ -297,7 +291,7 @@ def resolve_model(catalog_id: str | None = None) -> ResolvedModel:
         label=entry.label,
         base_url=entry.base_url,
         api_key=api_key,
-        reasoning_effort=entry.reasoning_effort,
+        reasoning=entry.reasoning,
     )
 
 

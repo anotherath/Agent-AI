@@ -10,56 +10,33 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-from agent.config import (
-    DEFAULT_DECISION_CONFIDENCE_THRESHOLD,
-    DEFAULT_MAX_REVIEW_LOOPS,
-    get_decision_confidence_threshold,
-    get_max_review_loops,
-)
-
-# --- Literals ---
-
-RouteKind = Literal["direct", "single_tool", "multi_plan"]
-ReviewNext = Literal["generate", "single_tool", "multi_plan"]
-DecidedBy = Literal["decisions", "llm", "context"]
-AfterToolNext = Literal["generate", "gather_review"]
-
-
-# --- Schema quyết định / plan / tool ---
+from agent.config import DEFAULT_MAX_REVIEW_LOOPS, get_max_review_loops
 
 
 class PlanStep(BaseModel):
     """Một bước trong plan với tham số literal hoặc tham chiếu `$stepN.path`."""
 
-    tool_name: str
+    tool_name: str = ""
     tool_args: dict[str, Any] = Field(default_factory=dict)
     purpose: str = ""
 
 
 class RouteDecision(BaseModel):
-    """Output orchestrator → chỉ chọn nhánh (không chọn tool/plan)."""
+    """Chọn bước tiếp theo trước khi lập kế hoạch."""
 
-    route: RouteKind
-    reason: str = ""
-    tool_name: str | None = None
-    tool_args: dict[str, Any] | None = None
-    confidence: float | None = None  # từ Decisions API; LLM → null
-    decided_by: DecidedBy = "llm"
+    next: Literal["generate", "plan"]
+    reason: str = Field(min_length=1)
 
 
 class ReviewDecision(BaseModel):
-    """Output gather_review → bước tiếp theo sau execute."""
+    """Chọn trả lời hoặc lập plan bổ sung dựa trên dữ liệu đã có."""
 
-    next: ReviewNext
-    tool_name: str | None = None
-    tool_args: dict[str, Any] | None = None
-    reason: str = ""
-    confidence: float | None = None
-    decided_by: DecidedBy = "llm"
+    next: Literal["generate", "plan"]
+    reason: str = Field(min_length=1)
 
 
 class ToolPick(BaseModel):
-    """Output node tool_select → tên tool + args để tool_execution gọi."""
+    """Tên tool và args khi sửa một bước của plan."""
 
     tool_name: str = ""
     tool_args: dict[str, Any] = Field(default_factory=dict)
@@ -67,7 +44,7 @@ class ToolPick(BaseModel):
 
 
 class ToolResult(TypedDict, total=False):
-    """Một lần gọi tool (append vào tool_results)."""
+    """Kết quả của một bước hoặc một lần thử tool."""
 
     step: int
     tool: str
@@ -76,6 +53,7 @@ class ToolResult(TypedDict, total=False):
     ok: bool
     code: str
     skipped: bool
+    execution_failed: bool
 
 
 # --- State graph ---
@@ -91,7 +69,8 @@ class AgentState(TypedDict, total=False):
     model: str | None  # catalog id provider:name; None → default catalog
 
     # Quyết định
-    route: RouteDecision | None
+    route: RouteDecision
+    plan_reason: str
     review: ReviewDecision | None
     plan: list[PlanStep]
     step_index: int
@@ -103,15 +82,15 @@ class AgentState(TypedDict, total=False):
     rerank_top_n: int
 
     # Tools
-    tool_pick: ToolPick | None  # tool_select → tool_execution
     tool_results: list[ToolResult]
-    tool_reselect_count: int  # số lần chọn lại của tool đang xử lý
-    after_tool_next: AfterToolNext  # tool_execution xong → generate | gather_review
+    tool_attempts: list[ToolResult]
+    failed_tool: ToolResult | None
+    tool_reselect_count: int
+    execution_status: Literal["success", "retry", "failed"]
 
-    # Budget / threshold
+    # Budget
     review_count: int
     max_review_loops: int
-    decision_confidence_threshold: float
 
     # Output
     answer: str
@@ -124,20 +103,18 @@ def initial_state(
     messages: list | None = None,
     model: str | None = None,
     max_review_loops: int | None = None,
-    decision_confidence_threshold: float | None = None,
 ) -> AgentState:
     """State mặc định trước START.
 
     model: catalog id (`provider:name`); None → default trong llm_providers.
-    max_review_loops / decision_confidence_threshold: None → đọc từ env
-    (MAX_REVIEW_LOOPS, OPENROUTER_DECISION_CONFIDENCE_THRESHOLD).
+    max_review_loops: None → đọc MAX_REVIEW_LOOPS từ env.
     """
     return {
         "query": query,
         "user_id": user_id,
         "messages": messages or [],
         "model": (model or "").strip() or None,
-        "route": None,
+        "plan_reason": "",
         "review": None,
         "plan": [],
         "step_index": 0,
@@ -145,16 +122,14 @@ def initial_state(
         "documents": [],
         "retrieve_k": 20,
         "rerank_top_n": 5,
-        "tool_pick": None,
         "tool_results": [],
         "tool_reselect_count": 0,
-        "after_tool_next": "generate",
+        "tool_attempts": [],
+        "failed_tool": None,
+        "execution_status": "success",
         "review_count": 0,
         "max_review_loops": (
             get_max_review_loops() if max_review_loops is None else max_review_loops
-        ),
-        "decision_confidence_threshold": get_decision_confidence_threshold(
-            decision_confidence_threshold
         ),
         "answer": "",
     }
@@ -167,11 +142,6 @@ __all__ = [
     "ReviewDecision",
     "ToolPick",
     "ToolResult",
-    "RouteKind",
-    "ReviewNext",
-    "DecidedBy",
-    "AfterToolNext",
     "DEFAULT_MAX_REVIEW_LOOPS",
-    "DEFAULT_DECISION_CONFIDENCE_THRESHOLD",
     "initial_state",
 ]

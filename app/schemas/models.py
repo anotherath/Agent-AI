@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from agent.reasoning import ReasoningOptions
 
-class ModelOut(BaseModel):
+
+class ModelOut(ReasoningOptions):
     id: str = Field(description="Catalog id: provider:model")
     provider: str
     provider_label: str

@@ -8,8 +8,7 @@ flowchart LR
   API --> DB[("PostgreSQL")]
   API --> RUN["Tác vụ chat trong tiến trình API"]
   RUN --> GRAPH["LangGraph"]
-  GRAPH --> DEC["OpenRouter Decisions"]
-  GRAPH --> CHAT["Model chat OpenAI / OpenRouter"]
+  GRAPH --> CHAT["Model chat qua OpenRouter"]
   GRAPH --> TOOLS["Tool thời gian, tính toán, Tavily"]
   RUN --> DB
 ```
@@ -37,7 +36,7 @@ flowchart LR
 
 [compose.yaml](../../compose.yaml) chạy `api` và PostgreSQL 17 trong service `db`. Volume `postgres_data` giữ dữ liệu. Container API chạy `alembic upgrade head` trước khi khởi động Uvicorn. Cổng được publish trên loopback, mặc định `127.0.0.1:8000`. API có thể dùng bản đồ vị trí cục bộ được mount chỉ đọc từ `storage/geo-data`. [Biến cấu hình](../../.env.example)
 
-Catalog trong repo đặt model chat mặc định là `openai:gpt-5.4-nano`. Backend chọn model quyết định bằng `OPENROUTER_DECISION_MODEL`. Quyền chạy theo session, lease và replay SSE dùng chung qua PostgreSQL, còn tác vụ đang chạy thuộc tiến trình FastAPI đã nhận lượt. [Catalog và định tuyến](./agent/routing-decisions.md)
+Catalog trong repo đặt model chat mặc định là `openrouter:openai/gpt-6-luna`. Planner, review và tạo câu trả lời đều dùng model chat OpenRouter của phiên. Quyền chạy theo session, lease và replay SSE dùng chung qua PostgreSQL, còn tác vụ đang chạy thuộc tiến trình FastAPI đã nhận lượt. [Catalog và luồng agent](./agent/planning-review.md)
 
 ## Thiết kế mở rộng
 

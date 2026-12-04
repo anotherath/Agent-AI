@@ -5,15 +5,23 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Literal
 
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
+
 from agent.llm_providers import (
     MissingModelCredentialError,
     UnknownModelError,
     is_known_model,
     resolve_model,
 )
+from agent.reasoning import Reasoning
 from agent.turn_context import TurnContext
 from app.api.deps import get_current_user
 from app.api.errors import raise_service_error
+from app.api.sse import stream_run_sse
+from app.db.models import ChatSession, User
 from app.db.session import get_db
 from app.schemas.chat import (
     AskFromSelectionRequest,
@@ -30,30 +38,29 @@ from app.schemas.chat import (
     SessionSearchOut,
 )
 from app.schemas.chat_context import ContextAck, ContextPreferences
+from app.services import chat_context as context_svc
+from app.services import chat_runs
+from app.services import chat_sessions as chat_svc
+from app.services import messages as messages_svc
 from app.services.chat_sessions import (
     DEFAULT_SESSION_PAGE_LIMIT,
     MAX_SESSION_PAGE_LIMIT,
     MIN_SEARCH_QUERY_LEN,
 )
 from app.services.errors import ServiceError
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
-
-from app.api.sse import stream_run_sse
-from app.db.models import ChatSession, User
-from app.services import chat_context as context_svc
-from app.services import chat_runs
-from app.services import chat_sessions as chat_svc
-from app.services import messages as messages_svc
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-def _resolve_request_model(model: str | None) -> str:
-    """Kiểm tra ID và credential trước khi ghi dữ liệu của lượt chat."""
+def _resolve_request_model(
+    model: str | None,
+    reasoning: Reasoning | None,
+    *,
+    saved_reasoning: Reasoning | None = None,
+) -> tuple[str, Reasoning | None]:
+    """Kiểm tra model và cấu hình suy luận trước khi ghi dữ liệu."""
     try:
-        return resolve_model(model).catalog_id
+        resolved = resolve_model(model)
     except UnknownModelError:
         raise HTTPException(
             status_code=400, detail=f"Unknown model: {(model or '').strip()}"
@@ -67,6 +74,22 @@ def _resolve_request_model(model: str | None) -> str:
                 "message": "Model chưa được cấu hình để sử dụng.",
             },
         ) from None
+    options = resolved.reasoning
+    if reasoning is not None and not options.accepts(reasoning):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "unsupported_reasoning",
+                "message": "Model không hỗ trợ cấu hình suy luận đã chọn.",
+            },
+        )
+    if (
+        reasoning is None
+        and saved_reasoning is not None
+        and options.accepts(saved_reasoning)
+    ):
+        reasoning = saved_reasoning
+    return resolved.catalog_id, reasoning or options.default_reasoning
 
 
 def _model_from_message_metadata(msg) -> str | None:
@@ -77,6 +100,23 @@ def _model_from_message_metadata(msg) -> str | None:
     if isinstance(raw, str) and raw.strip() and is_known_model(raw.strip()):
         return raw.strip()
     return None
+
+
+def _reasoning_from_message_metadata(msg) -> Reasoning | None:
+    meta = msg.metadata_
+    if not isinstance(meta, dict) or "reasoning" not in meta:
+        return None
+    try:
+        return Reasoning.model_validate(meta["reasoning"])
+    except ValidationError:
+        return None
+
+
+def _model_metadata(model: str, reasoning: Reasoning | None) -> dict:
+    metadata: dict = {"model": model}
+    if reasoning is not None:
+        metadata["reasoning"] = reasoning.model_dump()
+    return metadata
 
 
 _SSE_HEADERS = {
@@ -116,6 +156,7 @@ def _session_out(
         pinned_at=row.pinned_at,
         run_status=row.run_status,  # type: ignore[arg-type]
         active_run_id=row.active_run_id,
+        last_used=row.last_used,
         last_read_at=row.last_read_at,
         last_message_at=row.last_message_at,
         has_unread=unread,
@@ -147,6 +188,7 @@ async def _start_and_stream(
     session: ChatSession,
     user_msg,
     model: str,
+    reasoning: Reasoning | None = None,
     context_ack: ContextAck | None = None,
     turn_context: TurnContext | None = None,
     browser_context_id: str | None = None,
@@ -157,6 +199,7 @@ async def _start_and_stream(
             session=session,
             user_message_id=user_msg.id,
             model=model,
+            reasoning=reasoning,
             context_ack=context_ack,
             turn_context=turn_context,
             browser_context_id=browser_context_id,
@@ -521,7 +564,7 @@ async def post_message(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
-    catalog_model = _resolve_request_model(body.model)
+    catalog_model, reasoning = _resolve_request_model(body.model, body.reasoning)
     try:
         context_svc.lock_account(db, user.id)
         session = chat_runs.lock_chat_session(db, user.id, session_id)
@@ -532,7 +575,7 @@ async def post_message(
             session,
             role="user",
             content=body.content.strip(),
-            metadata={"model": catalog_model},
+            metadata=_model_metadata(catalog_model, reasoning),
             parent_message_id=latest.id if latest is not None else None,
         )
         chat_svc.mark_session_read(db, user.id, session.id)
@@ -547,6 +590,7 @@ async def post_message(
         session=session,
         user_msg=user_msg,
         model=catalog_model,
+        reasoning=reasoning,
         context_ack=ack,
         turn_context=turn,
         browser_context_id=body.browser_context_id,
@@ -571,10 +615,18 @@ async def regenerate_message(
             session_id,
             user_message_id=body.user_message_id,
         )
-        requested_model = (body.model or "").strip() or _model_from_message_metadata(
-            user_msg
+        original_model = _model_from_message_metadata(user_msg)
+        requested_model = (body.model or "").strip() or original_model
+        saved_reasoning = (
+            _reasoning_from_message_metadata(user_msg)
+            if original_model is not None
+            and requested_model == original_model
+            and "reasoning" not in body.model_fields_set
+            else None
         )
-        catalog_model = _resolve_request_model(requested_model)
+        catalog_model, reasoning = _resolve_request_model(
+            requested_model, body.reasoning, saved_reasoning=saved_reasoning
+        )
         chat_runs.ensure_session_idle(db, target_session)
         chat_svc.mark_session_read(db, user.id, target_session.id)
         ack, turn = context_svc.prepare_context(
@@ -588,6 +640,7 @@ async def regenerate_message(
         session=target_session,
         user_msg=user_msg,
         model=catalog_model,
+        reasoning=reasoning,
         context_ack=ack,
         turn_context=turn,
         browser_context_id=body.browser_context_id,
@@ -603,7 +656,7 @@ async def edit_message(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
-    catalog_model = _resolve_request_model(body.model)
+    catalog_model, reasoning = _resolve_request_model(body.model, body.reasoning)
     try:
         context_svc.lock_account(db, user.id)
         chat_runs.lock_chat_session(db, user.id, session_id)
@@ -617,7 +670,8 @@ async def edit_message(
         chat_runs.ensure_session_idle(db, target_session)
         # Ghi model đã chọn lên user message mới (edit tạo sibling).
         meta = dict(user_msg.metadata_ or {})
-        meta["model"] = catalog_model
+        meta.pop("reasoning", None)
+        meta.update(_model_metadata(catalog_model, reasoning))
         user_msg.metadata_ = meta
         db.add(user_msg)
         chat_svc.mark_session_read(db, user.id, target_session.id)
@@ -632,6 +686,7 @@ async def edit_message(
         session=target_session,
         user_msg=user_msg,
         model=catalog_model,
+        reasoning=reasoning,
         context_ack=ack,
         turn_context=turn,
         browser_context_id=body.browser_context_id,
@@ -646,7 +701,7 @@ async def ask_from_selection(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StreamingResponse:
-    catalog_model = _resolve_request_model(body.model)
+    catalog_model, reasoning = _resolve_request_model(body.model, body.reasoning)
     try:
         context_svc.lock_account(db, user.id)
         session = chat_runs.lock_chat_session(db, user.id, session_id)
@@ -670,7 +725,7 @@ async def ask_from_selection(
         )
         chat_runs.ensure_session_idle(db, target_session)
         meta = dict(user_msg.metadata_ or {})
-        meta["model"] = catalog_model
+        meta.update(_model_metadata(catalog_model, reasoning))
         user_msg.metadata_ = meta
         db.add(user_msg)
         chat_svc.mark_session_read(db, user.id, target_session.id)
@@ -685,6 +740,7 @@ async def ask_from_selection(
         session=target_session,
         user_msg=user_msg,
         model=catalog_model,
+        reasoning=reasoning,
         context_ack=ack,
         turn_context=turn,
         browser_context_id=body.browser_context_id,

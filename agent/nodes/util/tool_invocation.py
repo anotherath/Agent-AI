@@ -14,6 +14,7 @@ from agent.models import get_chat_model
 from agent.nodes.util.arg_resolution import StepReferenceError, resolve_args
 from agent.nodes.util.run_budget import RunTimeout, charge_tool
 from agent.nodes.util.structured_output import invoke_structured
+from agent.prompts.tool_arguments import TOOL_ARGUMENTS_FILL_SYSTEM
 from agent.state import ToolResult
 from agent.tools.registry import get_tool
 
@@ -63,9 +64,8 @@ def _fill_args_with_llm(tool: BaseTool, query: str) -> dict[str, Any]:
         [
             {
                 "role": "system",
-                "content": (
-                    f"Điền args cho tool `{tool.name}` từ query. "
-                    f"Mô tả tool: {tool.description}"
+                "content": TOOL_ARGUMENTS_FILL_SYSTEM.format(
+                    tool_name=tool.name, tool_description=tool.description
                 ),
             },
             {"role": "user", "content": query},

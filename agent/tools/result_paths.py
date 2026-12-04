@@ -24,6 +24,10 @@ TOOL_RESULT_PATHS: dict[str, str] = {
     "tavily_extract": (
         "$stepN.content | $stepN.title | $stepN.url"
     ),
+    "yfinance_news": (
+        "$stepN.results.0.title | $stepN.results.0.url | $stepN.results.0.publisher | "
+        "$stepN.results.0.published_at | $stepN.results.0.summary"
+    ),
     "calc_evaluate": (
         "$stepN.numeric | $stepN.symbolic | $stepN.latex | $stepN.expression"
     ),

@@ -1,20 +1,10 @@
 # Catalog LLM providers / credentials / models.
 # Secrets: chỉ ghi tên biến env (api_key_env), không ghi key thật.
-# Catalog id FE dùng: "<provider_id>:<model_id>" — ví dụ openai:gpt-5.4-nano
+# Catalog id FE dùng: "openrouter:<model_id>"
 
-default_model: openai:gpt-5.4-nano
+default_model: openrouter:openai/gpt-6-luna
 
 providers:
-  openai:
-    label: OpenAI
-    base_url: https://api.openai.com/v1
-    credentials:
-      - id: default
-        api_key_env: OPENAI_API_KEY
-        models:
-          - id: gpt-5.4-nano
-            label: GPT-5.4 Nano
-            reasoning_effort: "none"
   openrouter:
     label: OpenRouter
     base_url: https://openrouter.ai/api/v1
@@ -24,13 +14,15 @@ providers:
         models:
           - id: openai/gpt-6-luna
             label: GPT-6 Luna
-            reasoning_effort: "none"
+            default_reasoning: {effort: medium}
+            supported_efforts: [low, medium, high, xhigh, max]
           - id: anthropic/claude-haiku-5.5
             label: Claude Haiku 5.5
-            reasoning_effort: "none"
-          - id: deepseek/deepseek-v4.1-flash
-            label: DeepSeek V4.1 Flash
-            reasoning_effort: "none"
-          - id: qwen/qwen3.8-flash
-            label: Qwen3.8 Flash
-            reasoning_effort: "none"
+            default_reasoning: {effort: medium}
+            supported_efforts: [low, medium, high, xhigh, max]
+          - id: "nvidia/nemotron-3.5-super-vl:free"
+            label: Nemotron 3.5 Super VL (Free)
+            supports_reasoning_toggle: true
+          - id: "nvidia/nemotron-3.5-lightning:free"
+            label: Nemotron 3.5 Lightning (Free)
+            supports_reasoning_toggle: true
