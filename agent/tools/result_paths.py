@@ -26,6 +26,11 @@ TOOL_RESULT_PATHS: dict[str, str] = {
         "$stepN.results.0.title | $stepN.results.0.url | $stepN.results.0.publisher | "
         "$stepN.results.0.published_at | $stepN.results.0.summary"
     ),
+    "open_meteo_forecast": (
+        "$stepN.location.name | $stepN.timezone | $stepN.url | "
+        "$stepN.current.temp_c | $stepN.daily.0.date | $stepN.daily.0.max_precip_pct | "
+        "$stepN.hourly.0.time | $stepN.hourly.0.precip_pct"
+    ),
     "calc_evaluate": (
         "$stepN.numeric | $stepN.symbolic | $stepN.latex | $stepN.expression"
     ),
