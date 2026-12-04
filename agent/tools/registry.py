@@ -17,10 +17,10 @@ def get_tool_map() -> dict[str, BaseTool]:
 
 
 @lru_cache(maxsize=4)
-def _get_tool_map(search_enabled: bool, clock_known: bool) -> dict[str, BaseTool]:
+def _get_tool_map(extract_enabled: bool, clock_known: bool) -> dict[str, BaseTool]:
     return {
         tool.name: tool
-        for tool in get_tools(search_enabled=search_enabled)
+        for tool in get_tools(extract_enabled=extract_enabled)
         if not (clock_known and tool.name == "time_now")
     }
 

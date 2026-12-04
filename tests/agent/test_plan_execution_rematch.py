@@ -10,7 +10,7 @@ from agent.state import PlanStep, ToolPick, initial_state
 
 
 def test_plan_execution_rematch_hallucinated_names(monkeypatch) -> None:
-    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
+    monkeypatch.setenv("TAVILY_API_KEY", "")
     state = initial_state("Bây giờ VN mấy giờ rồi search giá vàng")
     state["plan"] = [
         PlanStep(
@@ -32,7 +32,7 @@ def test_plan_execution_rematch_hallucinated_names(monkeypatch) -> None:
             reason="remap",
         ),
         ToolPick(
-            tool_name="tavily_search",
+            tool_name="ddgs_search",
             tool_args={"query": "giá vàng SJC hôm nay"},
             reason="remap",
         ),
@@ -59,7 +59,7 @@ def test_plan_execution_rematch_hallucinated_names(monkeypatch) -> None:
 
     assert len(out["tool_results"]) == 2
     assert out["tool_results"][0]["tool"] == "time_now"
-    assert out["tool_results"][1]["tool"] == "tavily_search"
+    assert out["tool_results"][1]["tool"] == "ddgs_search"
     assert invoke_mock.call_count == 2
 
 
@@ -82,11 +82,11 @@ def test_plan_execution_soft_fail_when_rematch_fails() -> None:
 
 
 def test_plan_execution_rematch_fake_placeholder_args(monkeypatch) -> None:
-    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
+    monkeypatch.setenv("TAVILY_API_KEY", "")
     state = initial_state("giá vàng 17 ngày trước")
     state["plan"] = [
         PlanStep(
-            tool_name="tavily_search",
+            tool_name="ddgs_search",
             tool_args={"query": "giá vàng ngày {17 ngày trước}"},
             purpose="Tra giá vàng",
         ),

@@ -7,7 +7,8 @@ langgraph==0.2.60                 # Điều phối luồng xử lý (workflow/ag
 langchain==0.3.14                 # Thư viện cốt lõi (bắt buộc khi dùng LangGraph)
 langchain-openai==0.2.14          # Client Chat Completions tương thích OpenRouter
 langchain-community==0.3.14       # Tích hợp bên thứ ba (Qdrant, loader...)
-tavily-python==0.8.5              # Client cho Tavily Search API
+tavily-python==0.8.5              # Client cho Tavily Extract API
+ddgs==9.16.1                      # Tìm kiếm web qua nhiều nguồn
 yfinance==1.8.0                   # Tin tài chính theo mã hoặc chủ đề từ Yahoo Finance
 langfuse==5.2.0                   # Observability / tracing (LangGraph CallbackHandler)
 httpx==0.28.1                     # HTTP client

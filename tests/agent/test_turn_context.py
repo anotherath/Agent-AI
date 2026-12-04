@@ -33,7 +33,7 @@ def test_orchestrator_current_time_uses_snapshot_without_tools(monkeypatch):
 def test_graph_local_weather_calls_only_search(monkeypatch):
     from agent.tools.registry import get_tool_map
 
-    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
+    monkeypatch.setenv("TAVILY_API_KEY", "")
     monkeypatch.setattr(
         "agent.nodes.orchestrator.classify_choice",
         lambda **_: ChoiceResult("plan", 0.99),
@@ -56,7 +56,7 @@ def test_graph_local_weather_calls_only_search(monkeypatch):
             "reason": "Cần lấy dự báo thời tiết.",
             "steps": [
                 {
-                    "tool_name": "tavily_search",
+                    "tool_name": "ddgs_search",
                     "tool_args": {"query": "Thời tiết tối 2026-12-03 Đà Nẵng"},
                 }
             ],
@@ -83,9 +83,9 @@ def test_graph_local_weather_calls_only_search(monkeypatch):
     ):
         tools = get_tool_map()
         assert "time_now" not in tools
-        monkeypatch.setattr(tools["tavily_search"], "func", search)
+        monkeypatch.setattr(tools["ddgs_search"], "func", search)
         result = run_agent("Tối nay ở đây có mưa không?")
-    assert [entry["tool"] for entry in result["tool_results"]] == ["tavily_search"]
+    assert [entry["tool"] for entry in result["tool_results"]] == ["ddgs_search"]
     assert len(calls) == 1
     review.with_structured_output.return_value.invoke.assert_called_once()
     assert "2026-12-03" in calls[0]["query"]

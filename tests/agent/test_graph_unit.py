@@ -47,7 +47,7 @@ def test_orchestrator_sends_direct_reply_to_generate():
     review.assert_not_called()
 
 
-def test_catalog_tracks_optional_tavily(monkeypatch):
+def test_catalog_tracks_optional_tavily_extract(monkeypatch):
     from agent.nodes.generate import build_generate_messages
     from agent.tools.registry import (
         known_tool_names,
@@ -56,16 +56,16 @@ def test_catalog_tracks_optional_tavily(monkeypatch):
     )
 
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-only")
-    assert "tavily_search" in known_tool_names()
+    assert {"ddgs_search", "tavily_extract"} <= known_tool_names()
     monkeypatch.setenv("TAVILY_API_KEY", "")
-    assert "tavily_search" not in known_tool_names()
-    assert "tavily_search" not in tool_catalog_text()
-    assert "tavily_search" not in tool_result_paths_text()
+    assert "tavily_extract" not in known_tool_names()
+    assert "ddgs_search" in tool_catalog_text()
+    assert "ddgs_search" in tool_result_paths_text()
     assert {"time_now", "calc_evaluate"} <= known_tool_names()
     messages = build_generate_messages(
         initial_state("Tin mới hôm nay?"), max_tokens=256
     )
-    assert "Tìm kiếm web hiện không khả dụng" in messages[0]["content"]
+    assert "Tìm kiếm web hiện không khả dụng" not in messages[0]["content"]
 
 
 def test_gather_review_budget_forces_generate(monkeypatch):

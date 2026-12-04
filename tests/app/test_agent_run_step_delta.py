@@ -52,13 +52,13 @@ async def _fake_astream_events(_state: Any, config: Any = None, version: str = "
     }
     yield {
         "event": "on_tool_start",
-        "name": "tavily_search",
+        "name": "ddgs_search",
         "metadata": {"langgraph_node": "plan_execution"},
         "data": {"input": {"query": "cats"}},
     }
     yield {
         "event": "on_tool_end",
-        "name": "tavily_search",
+        "name": "ddgs_search",
         "metadata": {"langgraph_node": "plan_execution"},
         "data": {"output": '[{"title":"Cat"}]', "input": {"query": "cats"}},
     }
@@ -68,7 +68,7 @@ async def _fake_astream_events(_state: Any, config: Any = None, version: str = "
         "metadata": {"langgraph_node": "plan_execution"},
         "data": {
             "output": {
-                "tool_attempts": [{"tool": "tavily_search", "ok": True}],
+                "tool_attempts": [{"tool": "ddgs_search", "ok": True}],
             }
         },
     }
@@ -127,7 +127,7 @@ def test_iter_agent_events_emits_step_delta() -> None:
     deltas = [e for e in events if e["event"] == "step_delta"]
     texts = [d["data"]["text"] for d in deltas]
     assert any("Planning next moves" in t for t in texts)
-    assert any("Using · tavily_search" in t for t in texts)
+    assert any("Using · ddgs_search" in t for t in texts)
 
     started_ids = {e["data"]["step_id"] for e in events if e["event"] == "step_started"}
     for d in deltas:
@@ -139,7 +139,7 @@ def test_failed_plan_steps_and_generation_error_are_streamed_without_raw_details
         yield {"event": "on_chain_start", "name": "plan_execution"}
         yield {
             "event": "on_tool_end",
-            "name": "tavily_search",
+            "name": "ddgs_search",
             "metadata": {"langgraph_node": "plan_execution"},
             "data": {"output": '{"error": "private diagnostic"}'},
         }
@@ -151,7 +151,7 @@ def test_failed_plan_steps_and_generation_error_are_streamed_without_raw_details
                     "tool_attempts": [
                         {"tool": "time_now", "step": 0, "ok": True},
                         {
-                            "tool": "tavily_search",
+                            "tool": "ddgs_search",
                             "step": 1,
                             "ok": False,
                             "code": "tool_failed",

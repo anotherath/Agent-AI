@@ -1,4 +1,4 @@
-"""Shared Tavily helpers cho search tools."""
+"""Chuẩn hóa kết quả tìm kiếm và trích xuất web."""
 
 from __future__ import annotations
 
@@ -15,9 +15,8 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 # Giới hạn từng kết quả trước khi đưa vào context của agent.
-DEFAULT_SEARCH_CONTENT_CHARS = 2500
-DEFAULT_SEARCH_ANSWER_CHARS = 2000
-DEFAULT_SEARCH_MAX_RESULTS_CAP = 10
+_SEARCH_CONTENT_CHARS = 350
+_SEARCH_RESULT_BYTES = 1900
 DEFAULT_EXTRACT_CONTENT_CHARS = 6000
 
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
@@ -119,38 +118,31 @@ def compact_tavily_extract_payload(
     return payload
 
 
-def compact_tavily_search_payload(
+def compact_ddgs_search_payload(
     *,
     query: str,
     results: list[Any],
-    answer: Any = None,
-    content_chars: int = DEFAULT_SEARCH_CONTENT_CHARS,
-    answer_chars: int = DEFAULT_SEARCH_ANSWER_CHARS,
+    max_results: int,
 ) -> dict[str, Any]:
-    """Giữ title/url/content (+ answer) đầy đủ; bỏ raw_content/id/score."""
+    """Giữ tiêu đề và URL nguyên vẹn trong ngân sách evidence của agent."""
     compact_results: list[dict[str, str]] = []
+    payload = {"query": query, "results": compact_results}
+    seen: set[str] = set()
     for item in results:
         if not isinstance(item, dict):
             continue
         title = str(item.get("title") or "").strip()
-        url = str(item.get("url") or "").strip()
-        content = _clip(str(item.get("content") or ""), content_chars)
-        if not (title or url or content):
+        url = str(item.get("href") or "").strip()
+        if not title or not url.startswith(("http://", "https://")) or url in seen:
             continue
-        compact_results.append(
-            {
-                "title": title,
-                "url": url,
-                "content": content,
-            }
-        )
-
-    payload: dict[str, Any] = {
-        "query": query,
-        "results": compact_results,
-    }
-    if answer is not None and str(answer).strip():
-        payload["answer"] = _clip(str(answer), answer_chars)
+        content = _clip(str(item.get("body") or ""), _SEARCH_CONTENT_CHARS)
+        compact_results.append({"title": title, "url": url, "content": content})
+        if len(to_tool_result(payload).encode()) > _SEARCH_RESULT_BYTES:
+            compact_results.pop()
+            continue
+        seen.add(url)
+        if len(compact_results) == max_results:
+            break
     return payload
 
 

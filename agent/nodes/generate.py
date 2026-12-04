@@ -56,7 +56,7 @@ def build_generate_messages(
     system = GENERATE_SYSTEM.format(max_tokens=max_tokens) + turn_context_hint()
     if any(result.get("ok") is False for result in tool_results):
         system += GENERATE_FAILED_STEPS_SYSTEM
-    if "tavily_search" not in known_tool_names():
+    if "ddgs_search" not in known_tool_names():
         system += GENERATE_WEB_UNAVAILABLE_SYSTEM
     messages: list[dict[str, str]] = [
         {

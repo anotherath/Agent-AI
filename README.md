@@ -26,7 +26,8 @@ Tạo `.env` từ [mẫu cấu hình](.env.example) và điền các khóa cho t
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Đăng nhập Google |
 | `OPENROUTER_API_KEY` | Các model chat OpenRouter trong [catalog](config/llm_providers.yaml) |
-| `TAVILY_API_KEY` | Bật tìm kiếm web và đọc URL qua Tavily |
+| `DDGS_REGION`, `DDGS_BACKEND` | Khu vực và nguồn cho tìm kiếm web DDGS |
+| `TAVILY_API_KEY` | Bật đọc nội dung URL qua Tavily Extract |
 
 Catalog mặc định gồm GPT-6 Luna, Claude Haiku 5.5, Nemotron 3.5 Super VL (Free) và Nemotron 3.5 Lightning (Free). GPT-6 Luna là model chat mặc định. Để chọn model khác, gửi ID `model` trả về từ `GET /api/v1/models`. Catalog tùy chỉnh qua `LLM_PROVIDERS_FILE` cũng dùng provider `openrouter`.
 

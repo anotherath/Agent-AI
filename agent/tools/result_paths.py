@@ -17,13 +17,11 @@ TOOL_RESULT_PATHS: dict[str, str] = {
         "$stepN.result.date_dmy | $stepN.result.date | $stepN.result.iso | "
         "$stepN.base.date_dmy | $stepN.base.iso | $stepN.delta.days"
     ),
-    "tavily_search": (
-        "$stepN.answer | $stepN.results.0.title | $stepN.results.0.url | "
+    "ddgs_search": (
+        "$stepN.results.0.title | $stepN.results.0.url | "
         "$stepN.results.0.content | $stepN.query"
     ),
-    "tavily_extract": (
-        "$stepN.content | $stepN.title | $stepN.url"
-    ),
+    "tavily_extract": ("$stepN.content | $stepN.title | $stepN.url"),
     "yfinance_news": (
         "$stepN.results.0.title | $stepN.results.0.url | $stepN.results.0.publisher | "
         "$stepN.results.0.published_at | $stepN.results.0.summary"
@@ -35,9 +33,7 @@ TOOL_RESULT_PATHS: dict[str, str] = {
         "$stepN.solutions.0 | $stepN.solutions_numeric.0 | "
         "$stepN.variable | $stepN.equation"
     ),
-    "calc_diff": (
-        "$stepN.symbolic | $stepN.latex | $stepN.variable | $stepN.order"
-    ),
+    "calc_diff": ("$stepN.symbolic | $stepN.latex | $stepN.variable | $stepN.order"),
     "calc_integrate": (
         "$stepN.numeric | $stepN.symbolic | $stepN.latex | "
         "$stepN.definite | $stepN.variable"

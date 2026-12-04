@@ -1,41 +1,36 @@
-"""Mô tả tools nhóm search (Tavily) — description + parameters."""
+"""Mô tả tool và tham số của nhóm tìm kiếm web."""
 
 # ---------------------------------------------------------------------------
-# name: tavily_search
+# name: ddgs_search
 # ---------------------------------------------------------------------------
-TAVILY_SEARCH = (
-    "Tìm kiếm trên web qua Tavily, trả về danh sách trang kèm đoạn trích (snippet).\n"
-    "Dùng khi cần thông tin từ internet nhưng chưa có URL cụ thể "
-    "(tin tức, tra cứu, 'ai nói gì về…').\n"
-    "Input: query (chuỗi tìm kiếm).\n"
-    "Output: JSON {query, results[{title, url, content}], answer?}.\n"
-    "Lưu ý: snippet không phải full page — đã có URL cần đọc sâu thì dùng tavily_extract. "
-    "Có rate limit/credit Tavily."
+DDGS_SEARCH = (
+    "Tìm nguồn web qua DDGS và trả danh sách trang kèm đoạn trích.\n"
+    "Dùng khi cần tin mới, nguồn dẫn hoặc thông tin trên web mà chưa có URL cụ thể.\n"
+    "Input: query (chuỗi tìm kiếm), max_results và timelimit (tùy chọn).\n"
+    "Output: JSON {query, results[{title, url, content}]}.\n"
+    "Lưu ý: content là đoạn trích. Khi cần đọc toàn bài, dùng tool đọc URL "
+    "đang có trong catalog."
 )
 
-# parameters: tavily_search
-TAVILY_SEARCH_QUERY = "string (bắt buộc) - Câu truy vấn tìm kiếm."
-TAVILY_SEARCH_MAX_RESULTS = (
-    "integer (tùy chọn) - Số kết quả tối đa trả về (mặc định 5)."
-)
-TAVILY_SEARCH_SEARCH_DEPTH = (
-    'string (tùy chọn) - "basic" | "advanced" (mặc định basic).'
-)
-TAVILY_SEARCH_INCLUDE_ANSWER = (
-    "boolean (tùy chọn) - true để kèm câu trả lời ngắn từ Tavily (mặc định true)."
+# parameters: ddgs_search
+DDGS_SEARCH_QUERY = "string (bắt buộc) - Câu truy vấn tìm kiếm."
+DDGS_SEARCH_MAX_RESULTS = "integer (tùy chọn) - Số kết quả từ 1 đến 10, mặc định 5."
+DDGS_SEARCH_TIMELIMIT = (
+    "string (tùy chọn) - Lọc theo ngày (d), tuần (w), tháng (m) hoặc năm (y)."
 )
 
 # ---------------------------------------------------------------------------
 # name: tavily_extract
 # ---------------------------------------------------------------------------
 TAVILY_EXTRACT = (
-    "Đọc nội dung một trang web theo URL qua Tavily Extract, trả về content đã làm sạch.\n"
-    "Dùng khi người dùng đưa link trực tiếp, hoặc sau tavily_search khi cần đọc đầy đủ một trang.\n"
+    "Đọc và làm sạch nội dung của một URL qua Tavily Extract.\n"
+    "Dùng khi có URL và cần đọc nội dung đầy đủ của một trang.\n"
     "Input: url (bắt buộc); extract_depth, format (tùy chọn).\n"
-    "Output: JSON {url, title?, content, extract_depth, format} — đã bỏ ảnh/nav/JS chrome, có trần độ dài.\n"
+    "Output: JSON gồm url, title nếu có, content, extract_depth và format. "
+    "Nội dung đã bỏ ảnh, thanh điều hướng và link JavaScript, có giới hạn độ dài.\n"
     "Lưu ý:\n"
     "- Trang login, paywall hoặc chặn bot có thể bị fail.\n"
-    "- extract_depth=advanced đọc tốt hơn với trang nhiều JS hoặc bảng, nhưng tốn credit hơn."
+    "- extract_depth=advanced phù hợp với trang nhiều JS hoặc bảng, tốn thêm credit."
 )
 
 # parameters: tavily_extract

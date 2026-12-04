@@ -8,7 +8,7 @@
 |---|---|---|
 | `calc/` | `calc_evaluate`, `calc_solve`, `calc_diff`, `calc_integrate`, `calc_percent_change` | Có trong catalog chat |
 | `timeutil/` | `time_now`, `time_convert`, `time_shift` | Có trong catalog chat. `time_now` và `time_shift` dùng snapshot thời gian của lượt khi có. |
-| `search/` | `tavily_search`, `tavily_extract` | Có trong catalog chat khi cấu hình `TAVILY_API_KEY` |
+| `search/` | `ddgs_search`, `tavily_extract` | DDGS tìm web mặc định. Tavily Extract đọc URL khi cấu hình `TAVILY_API_KEY`. |
 | `finance/` | `yfinance_news` | Tra tin Yahoo Finance theo mã hoặc chủ đề. Tool trả tiêu đề, URL, nguồn, thời gian đăng và tóm tắt khi có. |
 | `document/` | `document_to_markdown` | Dùng độc lập qua `get_document_tools()` để chuyển file trên filesystem |
 
@@ -16,7 +16,7 @@
 
 `plan_execution` chạy từng bước, kiểm tra args và resolve `$stepN.path`. Khi một tool thực thi lỗi, review có thể yêu cầu planner thay bước đó theo `TOOL_RESELECT_MAX_RETRIES`. Các path được gợi ý trong [result_paths.py](../../../agent/tools/result_paths.py).
 
-Tavily và tiến trình calculator dùng thời gian còn lại của lượt khi tính timeout. Calculator dùng parser có danh sách phép toán, hàm cho phép và chạy phép tính SymPy trong tiến trình riêng. [Timeout của lượt](../../../agent/nodes/util/run_budget.py) · [Calculator](../../../agent/tools/calc/calculation_process.py)
+DDGS, Tavily Extract và tiến trình calculator dùng thời gian còn lại của lượt khi tính timeout. Calculator dùng parser có danh sách phép toán, hàm cho phép và chạy phép tính SymPy trong tiến trình riêng. [Timeout của lượt](../../../agent/nodes/util/run_budget.py) · [Calculator](../../../agent/tools/calc/calculation_process.py)
 
 ## Thêm hoặc sửa tool
 
